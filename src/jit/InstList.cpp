@@ -439,7 +439,7 @@ void JITCompiler::insertStackLoadList(InstructionListItem* prev, size_t variable
         VariableList::Variable& variable = m_variableList->variables[ref];
 
         if (variable.reg1 != VariableList::kUnusedReg) {
-            prev = insertStackOp(prev, variable, i);
+            prev = insertStackOp(prev, variable, ref);
             inserted = true;
         }
     }
