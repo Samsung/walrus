@@ -34,7 +34,7 @@ void InstructionListItem::deleteObject()
 
     Operand* buffer = reinterpret_cast<Operand*>(this);
 
-    if ((info() & Instruction::kIsExtended) != 0) {
+    if (isExtendedGroup(group())) {
         buffer--;
     }
 
@@ -42,11 +42,12 @@ void InstructionListItem::deleteObject()
     free(buffer);
 }
 
-Instruction* Instruction::create(ByteCode* byteCode, Group group, ByteCode::Opcode opcode, uint32_t paramCount, size_t slots, bool isExtended)
+Instruction* Instruction::create(ByteCode* byteCode, Group group, ByteCode::Opcode opcode, uint32_t paramCount, size_t slots)
 {
     ASSERT_STATIC((sizeof(Instruction) % sizeof(void*)) == 0 && sizeof(Operand) == sizeof(void*) && sizeof(InstructionValue) == sizeof(void*),
                   "Expected pointer alignment and pointer slot size");
 
+    bool isExtended = isExtendedGroup(group);
     if (isExtended) {
         slots++;
     }
@@ -59,10 +60,6 @@ Instruction* Instruction::create(ByteCode* byteCode, Group group, ByteCode::Opco
 
     Instruction* inst = reinterpret_cast<Instruction*>(buffer);
     new (inst) Instruction(byteCode, group, opcode, paramCount);
-
-    if (isExtended) {
-        inst->addInfo(kIsExtended);
-    }
     return inst;
 }
 
@@ -184,7 +181,7 @@ VariableRef VariableList::getMergeHeadSlowCase(VariableRef ref)
 
 Instruction* JITCompiler::append(ByteCode* byteCode, Instruction::Group group, ByteCode::Opcode opcode, uint32_t paramCount, uint32_t resultCount)
 {
-    Instruction* instr = Instruction::create(byteCode, group, opcode, paramCount, paramCount + resultCount, false);
+    Instruction* instr = Instruction::create(byteCode, group, opcode, paramCount, paramCount + resultCount);
 
     ASSERT(resultCount <= 1);
     instr->m_resultCount = static_cast<uint8_t>(resultCount);
