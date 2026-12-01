@@ -1532,18 +1532,6 @@ void JITCompiler::emitBasicBlock(Instruction* from, Label* nextBlock)
             emitImmediate(m_compiler, item->asInstruction());
             break;
         }
-        case Instruction::DirectBranch: {
-            emitDirectBranch(m_compiler, item->asInstruction(), nextBlock);
-            break;
-        }
-        case Instruction::BrTable: {
-            emitBrTable(m_compiler, item->asInstruction()->asBrTable());
-            break;
-        }
-        case Instruction::Call: {
-            emitCall(m_compiler, item->asInstruction());
-            break;
-        }
         case Instruction::Binary: {
             emitBinary(m_compiler, item->asInstruction());
             break;
@@ -1673,10 +1661,6 @@ void JITCompiler::emitBasicBlock(Instruction* from, Label* nextBlock)
             break;
         }
 #endif /* HAS_SIMD */
-        case Instruction::StackOp: {
-            emitStackOp(m_compiler, item->asInstruction());
-            break;
-        }
         case Instruction::GCUnary: {
             emitGCUnary(m_compiler, item->asInstruction());
             break;
@@ -1727,6 +1711,23 @@ void JITCompiler::emitBasicBlock(Instruction* from, Label* nextBlock)
         }
         case Instruction::AtomicNotify: {
             emitAtomicNotify(m_compiler, item->asInstruction());
+            break;
+        }
+        // Extended opcodes:
+        case Instruction::DirectBranch: {
+            emitDirectBranch(m_compiler, item->asInstruction(), nextBlock);
+            break;
+        }
+        case Instruction::BrTable: {
+            emitBrTable(m_compiler, item->asInstruction()->asBrTable());
+            break;
+        }
+        case Instruction::Call: {
+            emitCall(m_compiler, item->asInstruction());
+            break;
+        }
+        case Instruction::StackOp: {
+            emitStackOp(m_compiler, item->asInstruction());
             break;
         }
         default: {
@@ -1817,7 +1818,6 @@ void JITCompiler::emitBasicBlock(Instruction* from, Label* nextBlock)
         }
         }
     }
-    return;
 }
 
 void JITCompiler::emitProlog()

@@ -57,14 +57,6 @@ public:
         Any,
         // I32Const, I64Const, F32Const, F64Const, V128Const.
         Immediate,
-        // Br, BrIf, InterpBrUnless.
-        DirectBranch,
-        // BrTable.
-        BrTable,
-        // Return.
-        Return,
-        // Call, CallIndirect, ReturnCall, ReturnCallIndirect.
-        Call,
         // Binary operation (e.g. I32Add, I64Sub).
         Binary,
         // Binary float operation
@@ -111,8 +103,6 @@ public:
         ShiftSIMD,
         // Ternary SIMD opcodes (e.g. V128BitSelect)
         TernarySIMD,
-        // JIT specific opcode for stack mainpulation
-        StackOp,
         // Garbage Collector unary operations
         GCUnary,
         // Garbage Collector generic type casting operations
@@ -137,17 +127,27 @@ public:
         AtomicFence,
         AtomicWait,
         AtomicNotify,
+
+        // Extended types
+        // Br, BrIf, InterpBrUnless.
+        DirectBranch,
+        // BrTable.
+        BrTable,
+        // Call, CallIndirect, ReturnCall, ReturnCallIndirect.
+        Call,
+        // JIT specific opcode for stack mainpulation
+        StackOp,
     };
 
     InstructionListItem* next() { return m_next; }
 
-    size_t id() { return m_id; }
-    uint16_t info() { return m_info; }
+    size_t id() const { return m_id; }
+    uint16_t info() const { return m_info; }
     void setInfo(uint16_t value) { m_info = value; }
     void addInfo(uint16_t value) { m_info |= value; }
     void clearInfo(uint16_t value) { m_info &= static_cast<uint16_t>(~value); }
-    Group group() { return static_cast<Group>(m_group); }
-    bool hasResult() { return m_resultCount != 0; }
+    Group group() const { return static_cast<Group>(m_group); }
+    bool hasResult() const { return m_resultCount != 0; }
 
     bool isInstruction() { return group() >= Group::Any; }
 
@@ -190,6 +190,13 @@ protected:
     uint8_t internalResultCount() { return m_resultCount; }
 
     void deleteObject();
+
+    static bool isExtendedGroup(Group group)
+    {
+        ASSERT(static_cast<uint8_t>(group) < static_cast<uint8_t>(DirectBranch)
+               || group == DirectBranch || group == BrTable || group == Call || group == StackOp);
+        return static_cast<uint8_t>(group) >= static_cast<uint8_t>(DirectBranch);
+    }
 
 private:
     InstructionListItem* m_next;
@@ -254,25 +261,24 @@ public:
     static const uint32_t TemporaryTypeMask = 0xf;
 
     // Various info bits. Depends on type.
-    static const uint16_t kIsExtended = 1 << 0;
-    static const uint16_t kIs32Bit = 1 << 1;
-    static const uint16_t kIsCallback = 1 << 2;
-    static const uint16_t kDestroysR0R1 = 1 << 3;
-    static const uint16_t kHasFloatOperand = 1 << 4;
-    static const uint16_t kIsShift = 1 << 5;
-    static const uint16_t kIsMemory = 1 << 6;
-    static const uint16_t kIsMergeCompare = 1 << 7;
-    static const uint16_t kFreeUnusedEarly = 1 << 8;
+    static const uint16_t kIs32Bit = 1 << 0;
+    static const uint16_t kIsCallback = 1 << 1;
+    static const uint16_t kDestroysR0R1 = 1 << 2;
+    static const uint16_t kHasFloatOperand = 1 << 3;
+    static const uint16_t kIsShift = 1 << 4;
+    static const uint16_t kIsMemory = 1 << 5;
+    static const uint16_t kIsMergeCompare = 1 << 6;
+    static const uint16_t kFreeUnusedEarly = 1 << 7;
     // Start of shared flags.
     // Immedaite specific flags:
-    static const uint16_t kKeepInstruction = 1 << 9;
+    static const uint16_t kKeepInstruction = 1 << 8;
     // Memory specific flags:
-    static const uint16_t kMultiMemory = 1 << 9;
-    static const uint16_t kMemory64 = 1 << 10;
+    static const uint16_t kMultiMemory = 1 << 8;
+    static const uint16_t kMemory64 = 1 << 9;
     // End opcode specific flags:
-    static const uint16_t kEarlyReturn = 1 << 9;
+    static const uint16_t kEarlyReturn = 1 << 8;
     // Type cast specific flags:
-    static const uint16_t kIsInvertedCast = 1 << 9;
+    static const uint16_t kIsInvertedCast = 1 << 8;
 
     ByteCode::Opcode opcode() { return static_cast<ByteCode::Opcode>(m_opcode); }
 
@@ -296,9 +302,14 @@ public:
         return operands() + m_paramCount;
     }
 
+    bool isExtended() const
+    {
+        return isExtendedGroup(group());
+    }
+
     ExtendedInstruction* asExtended()
     {
-        ASSERT(group() == Instruction::DirectBranch || group() == Instruction::StackOp);
+        ASSERT(isExtended());
         return reinterpret_cast<ExtendedInstruction*>(this);
     }
 
@@ -350,7 +361,7 @@ protected:
         u.m_requiredRegsReset = 0;
     }
 
-    static Instruction* create(ByteCode* byteCode, Group group, ByteCode::Opcode opcode, uint32_t paramCount, size_t slots, bool isExtended);
+    static Instruction* create(ByteCode* byteCode, Group group, ByteCode::Opcode opcode, uint32_t paramCount, size_t slots);
 
 private:
     static const uint8_t m_operandDescriptors[];
@@ -382,16 +393,15 @@ class ExtendedInstruction : public Instruction {
 public:
     InstructionValue& value()
     {
-        ASSERT((info() & kIsExtended) != 0);
+        ASSERT(isExtended());
         return reinterpret_cast<InstructionValue*>(this)[-1];
     }
 
 protected:
     static ExtendedInstruction* create(ByteCode* byteCode, Group group, ByteCode::Opcode opcode, uint32_t paramCount, size_t slots)
     {
-        ASSERT(group == Instruction::DirectBranch || group == Instruction::Call || group == Instruction::StackOp);
-
-        return reinterpret_cast<ExtendedInstruction*>(Instruction::create(byteCode, group, opcode, paramCount, slots, true));
+        ASSERT(isExtendedGroup(group));
+        return Instruction::create(byteCode, group, opcode, paramCount, slots)->asExtended();
     }
 };
 
@@ -405,7 +415,7 @@ public:
 protected:
     static BrTableInstruction* create(ByteCode* byteCode, size_t targetLabelCount)
     {
-        BrTableInstruction* brTable = reinterpret_cast<BrTableInstruction*>(Instruction::create(byteCode, Instruction::BrTable, ByteCode::BrTableOpcode, 1, TargetLabelsIndex + targetLabelCount, true));
+        BrTableInstruction* brTable = reinterpret_cast<BrTableInstruction*>(Instruction::create(byteCode, Instruction::BrTable, ByteCode::BrTableOpcode, 1, TargetLabelsIndex + targetLabelCount));
         brTable->value().targetLabelCount = targetLabelCount;
         return brTable;
     }
