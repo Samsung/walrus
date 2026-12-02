@@ -454,7 +454,7 @@ public:
 
     void postParsing();
 
-    Instance* instantiate(ExecutionState& state, const ExternVector& imports);
+    Instance* instantiate(ExecutionState& state, const ExternVector& imports, Instance* sharedMemorySrc = nullptr);
 
 #if defined(WALRUS_ENABLE_JIT)
     /* Passing 0 as functionsLength compiles all functions. */

@@ -123,7 +123,7 @@ Module::~Module()
 #endif
 }
 
-Instance* Module::instantiate(ExecutionState& state, const ExternVector& imports)
+Instance* Module::instantiate(ExecutionState& state, const ExternVector& imports, Instance* sharedMemorySrc)
 {
     Instance* instance = Instance::newInstance(this);
 
@@ -271,6 +271,12 @@ Instance* Module::instantiate(ExecutionState& state, const ExternVector& imports
 
     // init memory
     while (memIndex < m_memoryTypes.size()) {
+        if (sharedMemorySrc && m_memoryTypes[memIndex]->isShared()) {
+            ASSERT(sharedMemorySrc->module() == this);
+            instance->m_memories[memIndex] = sharedMemorySrc->memory(memIndex);
+            memIndex++;
+            continue;
+        }
         instance->m_memories[memIndex] = Memory::createMemory(m_store, m_memoryTypes[memIndex]->initialSize() * Memory::s_memoryPageSize, m_memoryTypes[memIndex]->maximumSize() * Memory::s_memoryPageSize,
                                                               m_memoryTypes[memIndex]->isShared(), m_memoryTypes[memIndex]->is64());
         memIndex++;

@@ -125,10 +125,10 @@ static sljit_sw fillMemoryM64(sljit_uw start, uint32_t value, sljit_uw size, Mem
 static sljit_s32 growMemory(uint32_t newSize, Instance* instance, uint16_t memIndex)
 {
     Memory* memory = instance->memory(memIndex);
-    uint32_t oldSize = memory->sizeInPageSize();
+    uint64_t oldSize;
 
-    if (memory->grow(static_cast<uint64_t>(newSize) * Memory::s_memoryPageSize)) {
-        return static_cast<sljit_s32>(oldSize);
+    if (memory->grow(static_cast<uint64_t>(newSize) * Memory::s_memoryPageSize, &oldSize)) {
+        return static_cast<sljit_s32>(oldSize / Memory::s_memoryPageSize);
     }
 
     return -1;
@@ -137,10 +137,10 @@ static sljit_s32 growMemory(uint32_t newSize, Instance* instance, uint16_t memIn
 static sljit_sw growMemoryM64(sljit_uw newSize, Instance* instance, uint16_t memIndex)
 {
     Memory* memory = instance->memory(memIndex);
-    sljit_sw oldSize = static_cast<sljit_sw>(memory->sizeInPageSize());
+    uint64_t oldSize;
 
-    if (static_cast<uint64_t>(newSize) < Memory::s_maxMemory64Grow && memory->grow(static_cast<uint64_t>(newSize) * Memory::s_memoryPageSize)) {
-        return oldSize;
+    if (static_cast<uint64_t>(newSize) < Memory::s_maxMemory64Grow && memory->grow(static_cast<uint64_t>(newSize) * Memory::s_memoryPageSize, &oldSize)) {
+        return static_cast<sljit_sw>(oldSize / Memory::s_memoryPageSize);
     }
 
     return -1;

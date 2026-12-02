@@ -21,6 +21,7 @@
 #include "runtime/ExecutionState.h"
 #include "runtime/Object.h"
 #include "runtime/Store.h"
+#include <algorithm>
 #include <atomic>
 
 namespace Walrus {
@@ -101,7 +102,8 @@ public:
         return m_is64;
     }
 
-    bool grow(uint64_t growSizeInByte);
+    // oldSizeInByte receives the size observed atomically with the grow.
+    bool grow(uint64_t growSizeInByte, uint64_t* oldSizeInByte = nullptr);
 
     template <typename T>
     void load(ExecutionState& state, uint32_t offset, uint32_t addend, T* out) const
@@ -210,6 +212,13 @@ public:
         Xchg
     };
 
+    // Result values of memory.atomic.wait, defined by the threads proposal.
+    enum AtomicWaitResult : uint32_t {
+        AtomicWaitOk = 0,
+        AtomicWaitNotEqual = 1,
+        AtomicWaitTimedOut = 2,
+    };
+
     template <typename T>
     void atomicLoad(ExecutionState& state, uint32_t offset, uint32_t addend, T* out) const
     {
@@ -301,47 +310,46 @@ public:
     template <typename T>
     void atomicWait(ExecutionState& state, Store* store, uint8_t* absoluteAddress, const T& expect, int64_t timeOut, uint32_t* out) const
     {
-        T read;
-        if (is64()) {
-            atomicLoadM64(state, absoluteAddress - m_buffer, 0, &read);
-        } else {
-            atomicLoad(state, absoluteAddress - m_buffer, 0, &read);
-        }
-        if (read != expect) {
-            // "not-equal", the loaded value did not match the expected value
-            *out = 1;
-        } else {
-            // wait process
-            bool notified = false;
-            Waiter* waiter = store->getWaiter(static_cast<void*>(absoluteAddress));
-
-            // lock waiter
-            std::unique_lock<std::mutex> lock(waiter->m_mutex);
-
-            Waiter::WaiterItem* item = new Waiter::WaiterItem(waiter);
-            waiter->m_waiterItemList.push_back(item);
-
-            // wait
-            notified = (waiter->m_condition.wait_for(lock, std::chrono::nanoseconds(timeOut)) == std::cv_status::no_timeout);
-
-            ASSERT(std::find(waiter->m_waiterItemList.begin(), waiter->m_waiterItemList.end(), item) != waiter->m_waiterItemList.end());
-            auto iter = waiter->m_waiterItemList.begin();
-            while (iter != waiter->m_waiterItemList.end()) {
-                if (*iter == item) {
-                    waiter->m_waiterItemList.erase(iter);
-                    break;
-                }
-                iter++;
-            }
-            delete item;
-
-            if (notified) {
-                // "ok", woken by another agent in the cluster
-                *out = 0;
+        auto loadValue = [&]() {
+            T read;
+            if (is64()) {
+                atomicLoadM64(state, absoluteAddress - m_buffer, 0, &read);
             } else {
-                // "timed-out", not woken before timeout expired
-                *out = 2;
+                atomicLoad(state, absoluteAddress - m_buffer, 0, &read);
             }
+            return read;
+        };
+
+        if (loadValue() != expect) {
+            *out = AtomicWaitNotEqual;
+            return;
+        }
+
+        Waiter* waiter = store->getWaiter(static_cast<void*>(absoluteAddress));
+        std::unique_lock<std::mutex> lock(waiter->m_mutex);
+
+        // Re-check under the lock so a notify between the check and the wait is not lost.
+        if (loadValue() != expect) {
+            *out = AtomicWaitNotEqual;
+            return;
+        }
+
+        Waiter::WaiterItem item;
+        waiter->m_waiterItemList.push_back(&item);
+
+        auto isNotified = [&item] { return item.m_notified; };
+        if (timeOut < 0) {
+            waiter->m_condition.wait(lock, isNotified);
+        } else {
+            waiter->m_condition.wait_for(lock, std::chrono::nanoseconds(timeOut), isNotified);
+        }
+
+        if (item.m_notified) {
+            *out = AtomicWaitOk;
+        } else {
+            auto& list = waiter->m_waiterItemList;
+            list.erase(std::find(list.begin(), list.end(), &item));
+            *out = AtomicWaitTimedOut;
         }
     }
 
@@ -371,14 +379,18 @@ public:
     {
         Waiter* waiter = store->getWaiter(static_cast<void*>(absoluteAddress));
 
-        waiter->m_mutex.lock();
-        uint32_t realCount = std::min(waiter->m_waiterItemList.size(), (size_t)count);
+        std::lock_guard<std::mutex> lock(waiter->m_mutex);
+        auto& list = waiter->m_waiterItemList;
+        uint32_t realCount = std::min(list.size(), (size_t)count);
 
         for (uint32_t i = 0; i < realCount; i++) {
-            waiter->m_waiterItemList[i]->m_waiter->m_condition.notify_one();
+            list[i]->m_notified = true;
         }
+        list.erase(list.begin(), list.begin() + realCount);
 
-        waiter->m_mutex.unlock();
+        if (realCount) {
+            waiter->m_condition.notify_all();
+        }
         *out = realCount;
     }
 
@@ -484,6 +496,8 @@ private:
     uint64_t m_maximumSizeInByte;
     uint8_t* m_buffer;
     TargetBuffer* m_targetBuffers;
+
+    std::mutex m_sharedLock;
     bool m_isShared;
     bool m_is64;
 };

@@ -17,6 +17,7 @@
 #ifdef ENABLE_WASI
 
 #include "wasi/WASI.h"
+#include "wasi/WASIThreads.h"
 extern "C" {
 #include "path_resolver.h"
 #include "uvwasi_alloc.h"
@@ -179,6 +180,9 @@ void WASI::args_sizes_get(ExecutionState& state, Value* argv, Value* result, Ins
 void WASI::proc_exit(ExecutionState& state, Value* argv, Value* result, Instance* instance)
 {
     ASSERT(argv[0].type() == Value::I32);
+    if (WASIThreads::hasSpawnedThreads()) {
+        WASIThreads::exitProcess(argv[0].asI32());
+    }
     uvwasi_proc_exit(WASI::g_uvwasi, argv[0].asI32());
     ASSERT_NOT_REACHED();
 }
