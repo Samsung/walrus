@@ -45,12 +45,7 @@ class WasiStoreData;
 
 struct Waiter {
     struct WaiterItem {
-        WaiterItem(Waiter* waiter)
-            : m_waiter(waiter)
-        {
-        }
-
-        Waiter* m_waiter;
+        bool m_notified = false;
     };
 
     Waiter(void* addr)

@@ -180,6 +180,11 @@ public:
         m_runningInstance = instance;
     }
 
+    WasiFunction* clone(Store* store) const
+    {
+        return createWasiFunction(store, const_cast<FunctionType*>(functionType()), m_callback);
+    }
+
     virtual void call(ExecutionState& state, Value* argv, Value* result) override;
 
 protected:
