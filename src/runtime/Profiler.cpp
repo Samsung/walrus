@@ -36,7 +36,7 @@ namespace Walrus {
 
 Profiler* Profiler::s_instance = nullptr;
 uint64_t Profiler::s_callSequence = 0;
-bool Profiler::s_windowOpen = true;
+bool Profiler::s_windowOpen = false;
 
 constexpr uint8_t kProfileKeyframeRecord = 'K';
 constexpr uint8_t kProfileLayoutRecord = 'L';
@@ -163,7 +163,7 @@ Profiler::Profiler()
 
     const char* path = getenv("WALRUS_PROFILE");
     if (path == nullptr || *path == '\0') {
-        path = "walrus.profile";
+        return;
     }
 
     m_output = fopen(path, "wb");
@@ -176,6 +176,7 @@ Profiler::Profiler()
     fprintf(m_output, "features block%s%s%s\n", hasFeature(MemoryFeature) ? " memory" : "",
             hasFeature(ExitFeature) ? " exit" : "", hasFeature(StackFeature) ? " stack" : "");
     fprintf(m_output, "data\n");
+    start();
 }
 
 void Profiler::instrument(ModuleFunction* function, uint32_t functionIndex, Vector<uint8_t, std::allocator<uint8_t>>& byteCode,
@@ -334,7 +335,7 @@ uint32_t Profiler::slotOf(const ProfileCounter* counter) const
 
 void Profiler::recordExit(ModuleFunction* function, size_t position, bool isUserException)
 {
-    if (m_output == nullptr || !hasFeature(ExitFeature)) {
+    if (m_output == nullptr || !s_windowOpen || !hasFeature(ExitFeature)) {
         return;
     }
 
@@ -374,7 +375,7 @@ void Profiler::recordPendingExit(bool isUserException)
     const ProfileExitSite& site = m_exitSites[m_pendingExit - 1];
     m_pendingExit = 0;
 
-    if (m_output != nullptr) {
+    if (m_output != nullptr && s_windowOpen) {
         m_exits.push_back({ m_snapshotCount, site.m_slot, site.m_skipped, isUserException });
     }
 }
@@ -465,12 +466,46 @@ uintptr_t Profiler::switchTargetFromJIT(ExecutionContext* context)
 #endif
 }
 
+void Profiler::start()
+{
+    if (m_output == nullptr || s_windowOpen) {
+        return;
+    }
+
+    for (const ProfileModuleInfo& module : m_modules) {
+        for (uint32_t i = 0; i < module.m_blockCount; i++) {
+            module.m_counters[i].m_count = 0;
+        }
+    }
+
+    for (Memory* memory : m_memories) {
+        if (memory->readCounters() != nullptr) {
+            memset(memory->readCounters(), 0, memory->profilePageCount() * sizeof(uint32_t));
+            memset(memory->writeCounters(), 0, memory->profilePageCount() * sizeof(uint32_t));
+        }
+    }
+
+    m_budget = m_interval;
+    m_stackSequences.clear();
+    s_windowOpen = true;
+}
+
+void Profiler::stop(ExecutionState* state)
+{
+    if (!s_windowOpen) {
+        return;
+    }
+
+    snapshot(state);
+    s_windowOpen = false;
+}
+
 void Profiler::snapshot(ExecutionState* state)
 {
     intptr_t instructions = m_interval - m_budget;
     m_budget = m_interval;
 
-    if (m_output == nullptr) {
+    if (m_output == nullptr || !s_windowOpen) {
         return;
     }
 
@@ -610,7 +645,7 @@ void Profiler::finish()
         return;
     }
 
-    snapshot(nullptr);
+    stop(nullptr);
     if (!m_snapshots.empty()) {
         commitKeyframe();
     }

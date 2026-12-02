@@ -131,6 +131,8 @@ public:
     uint32_t addMemory(Memory* memory);
     void retireMemory(Memory* memory);
     void recordExit(ModuleFunction* function, size_t position, bool isUserException);
+    void start();
+    void stop(ExecutionState* state);
     void finish();
 
 private:
