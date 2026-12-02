@@ -72,38 +72,40 @@ InstanceConstData::InstanceConstData(std::vector<TrapBlock>& trapBlocks, std::ve
 
 void InstanceConstData::append(std::vector<TrapBlock>& trapBlocks, std::vector<Walrus::TryBlock>& tryBlocks)
 {
-    sljit_uw itemCount = trapListCountItems(trapBlocks);
-    sljit_uw endAddress = sljit_get_label_addr(trapBlocks[0].endLabel);
-    sljit_uw pos = 0;
+    if (!trapBlocks.empty()) {
+        sljit_uw itemCount = trapListCountItems(trapBlocks);
+        sljit_uw endAddress = sljit_get_label_addr(trapBlocks[0].endLabel);
+        sljit_uw pos = 0;
 
-    ASSERT(itemCount > 0);
+        ASSERT(itemCount > 0);
 
-    while (true) {
-        if (pos >= m_trapList.size()) {
-            m_trapList.resize(m_trapList.size() + itemCount);
-            break;
-        }
+        while (true) {
+            if (pos >= m_trapList.size()) {
+                m_trapList.resize(m_trapList.size() + itemCount);
+                break;
+            }
 
-        if (endAddress < m_trapList[pos]) {
-            m_trapList.insert(m_trapList.begin() + pos, itemCount, static_cast<sljit_uw>(0));
-            break;
-        }
+            if (endAddress < m_trapList[pos]) {
+                m_trapList.insert(m_trapList.begin() + pos, itemCount, static_cast<sljit_uw>(0));
+                break;
+            }
 
-        pos += 2;
-    }
-
-    sljit_uw lastAddress = 0;
-
-    for (auto it : trapBlocks) {
-        sljit_uw endAddress = sljit_get_label_addr(it.endLabel);
-
-        ASSERT(lastAddress <= endAddress && endAddress != 0);
-
-        if (endAddress != lastAddress) {
-            m_trapList[pos] = endAddress;
-            m_trapList[pos + 1] = sljit_get_label_addr(it.u.handlerLabel);
-            lastAddress = endAddress;
             pos += 2;
+        }
+
+        sljit_uw lastAddress = 0;
+
+        for (auto it : trapBlocks) {
+            sljit_uw endAddress = sljit_get_label_addr(it.endLabel);
+
+            ASSERT(lastAddress <= endAddress && endAddress != 0);
+
+            if (endAddress != lastAddress) {
+                m_trapList[pos] = endAddress;
+                m_trapList[pos + 1] = sljit_get_label_addr(it.u.handlerLabel);
+                lastAddress = endAddress;
+                pos += 2;
+            }
         }
     }
 
@@ -157,6 +159,11 @@ static void emitTrapRange(CompileContext* context, Label* label)
 
 static sljit_sw findCatch(sljit_sw current, uint8_t* bp, ExecutionContext* context)
 {
+#if defined(WALRUS_PROFILER)
+    if (context->profileSwitchSite != nullptr) {
+        return Profiler::switchTargetFromJIT(context);
+    }
+#endif
     std::vector<InstanceConstData::TryBlock>& tryBlocks = context->currentInstanceConstData->tryBlocks();
 
     ASSERT(context->error != ExecutionContext::NoError);

@@ -40,6 +40,9 @@ ModuleFunction::ModuleFunction(FunctionType* functionType)
     , m_functionType(functionType)
 #if defined(WALRUS_ENABLE_JIT)
     , m_jitFunction(nullptr)
+#if defined(WALRUS_PROFILER)
+    , m_profileJITFunction(nullptr)
+#endif
 #endif
 #if defined(WALRUS_PROFILER)
     , m_profileEntry(nullptr)
@@ -65,6 +68,9 @@ Module::Module(Store* store, WASMParsingResult& result)
     , m_tagTypes(std::move(result.m_tagTypes))
 #if defined(WALRUS_ENABLE_JIT)
     , m_jitModule(nullptr)
+#if defined(WALRUS_PROFILER)
+    , m_jitFlags(0)
+#endif
 #endif
 {
     store->appendModule(this);
@@ -76,6 +82,11 @@ ModuleFunction::~ModuleFunction()
     if (m_jitFunction != nullptr) {
         delete m_jitFunction;
     }
+#if defined(WALRUS_PROFILER)
+    if (m_profileJITFunction != nullptr) {
+        delete m_profileJITFunction;
+    }
+#endif
 #endif
 }
 

@@ -21,6 +21,8 @@
 #include "runtime/Instance.h"
 #include "runtime/Memory.h"
 
+#include <algorithm>
+
 namespace Walrus {
 
 class Exception;
@@ -54,6 +56,9 @@ struct ExecutionContext {
         UnreachableError,
         UnalignedAtomicError,
         ExpectedSharedMemError,
+#if defined(WALRUS_PROFILER)
+        ProfileSwitch,
+#endif
 
         // These three in this order must be the last items of the list.
         GenericTrap, // Error code received in SLJIT_R0.
@@ -69,6 +74,10 @@ struct ExecutionContext {
         , error(NoError)
         , tailCallEntry(nullptr)
         , frameStart(nullptr)
+#if defined(WALRUS_PROFILER)
+        , profileSwitchSite(nullptr)
+        , profileCode(false)
+#endif
     {
     }
 
@@ -86,6 +95,10 @@ struct ExecutionContext {
     ErrorCodes error;
     void* tailCallEntry;
     uint8_t* frameStart;
+#if defined(WALRUS_PROFILER)
+    const void* profileSwitchSite;
+    bool profileCode;
+#endif
 };
 
 class JITModule {
@@ -117,6 +130,13 @@ private:
     std::vector<void*> m_codeBlocks;
 };
 
+#if defined(WALRUS_PROFILER)
+struct ProfileCallResume {
+    const void* site;
+    uintptr_t address;
+};
+#endif
+
 class JITFunction {
     friend class JITCompiler;
 
@@ -133,6 +153,11 @@ public:
         if (m_constData != nullptr) {
             free(m_constData);
         }
+#if defined(WALRUS_PROFILER)
+        if (m_callResumes != nullptr) {
+            free(m_callResumes);
+        }
+#endif
     }
 
     bool isCompiled() const { return m_exportEntry != nullptr; }
@@ -140,10 +165,26 @@ public:
     InstanceConstData* instanceConstData() const { return m_module->instanceConstData(); }
     ByteCodeStackOffset* call(ExecutionContext& context, uint8_t* bp) const;
 
+#if defined(WALRUS_PROFILER)
+    uintptr_t callResume(const void* site) const
+    {
+        const ProfileCallResume* begin = m_callResumes;
+        const ProfileCallResume* end = begin + m_callResumeCount;
+        const ProfileCallResume* it = std::lower_bound(begin, end, site,
+                                                       [](const ProfileCallResume& resume, const void* site) { return resume.site < site; });
+        ASSERT(it != end && it->site == site);
+        return it->address;
+    }
+#endif
+
 private:
     void* m_exportEntry;
     void* m_constData;
     JITModule* m_module;
+#if defined(WALRUS_PROFILER)
+    ProfileCallResume* m_callResumes = nullptr;
+    size_t m_callResumeCount = 0;
+#endif
 };
 
 } // namespace Walrus

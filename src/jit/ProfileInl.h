@@ -37,6 +37,10 @@ constexpr sljit_sw kProfileSaveSize = (1 + SLJIT_NUMBER_OF_SCRATCH_REGISTERS) * 
 
 static void emitProfileBlock(sljit_compiler* compiler, Instruction* instr)
 {
+    if (!CompileContext::get(compiler)->profileCode) {
+        return;
+    }
+
     ProfileCounter* counter = reinterpret_cast<ProfileBlock*>(instr->byteCode())->counter();
     sljit_sw count = reinterpret_cast<sljit_sw>(&counter->m_count);
     sljit_sw budget = reinterpret_cast<sljit_sw>(Profiler::instance().budgetAddress());
@@ -51,7 +55,7 @@ static void emitProfileBlock(sljit_compiler* compiler, Instruction* instr)
 
 static bool emitProfilePage(sljit_compiler* compiler, sljit_s32 reg, sljit_sw targetBufferOffset, sljit_s32 addressReg, sljit_uw address, uint32_t access)
 {
-    if (access == 0 || !Profiler::instance().hasFeature(Profiler::MemoryFeature)) {
+    if (access == 0 || !CompileContext::get(compiler)->profileCode || !Profiler::instance().hasFeature(Profiler::MemoryFeature)) {
         return false;
     }
 
@@ -213,6 +217,11 @@ static sljit_jump* emitProfileExitStub(sljit_compiler* compiler, ProfileExitSite
 static void emitProfileExitStubs(sljit_compiler* compiler, size_t tryBlockStart)
 {
     CompileContext* context = CompileContext::get(compiler);
+
+    if (!context->profileCode) {
+        return;
+    }
+
     ProfileExitSites sites(context->compiler->moduleFunction());
 
     for (TrapJump& it : context->trapJumps) {

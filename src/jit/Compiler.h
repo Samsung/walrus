@@ -648,6 +648,13 @@ struct GCArrayCopyArguments {
     uint8_t log2Size;
 };
 
+#if defined(WALRUS_PROFILER)
+struct ProfileCallLabel {
+    const void* site;
+    sljit_label* label;
+};
+#endif
+
 struct CompileContext {
     CompileContext(Module* module, JITCompiler* compiler);
 
@@ -692,8 +699,10 @@ struct CompileContext {
     std::vector<TrapJump> trapJumps;
 #if defined(WALRUS_PROFILER)
     Instruction* profileInstr;
+    bool profileCode;
     std::vector<Instruction*> profileSlowCaseInstrs;
     std::vector<sljit_jump*> profileSnapshotCalls;
+    std::vector<ProfileCallLabel> profileCallLabels;
 #endif
 };
 
@@ -938,6 +947,9 @@ private:
         sljit_label* exportEntryLabel;
         bool isExported;
         size_t branchTableSize;
+#if defined(WALRUS_PROFILER)
+        std::vector<ProfileCallLabel> callLabels;
+#endif
     };
 
     void append(InstructionListItem* item);

@@ -15,6 +15,20 @@
  */
 
 /* Only included by jit-backend.cc */
+static sljit_sw finishCall(const void* site, ExecutionContext* context)
+{
+#if defined(WALRUS_PROFILER)
+    if (UNLIKELY(context->profileCode != Profiler::isWindowOpen())) {
+        context->profileSwitchSite = site;
+        return ExecutionContext::ProfileSwitch;
+    }
+#else
+    UNUSED_PARAMETER(site);
+    UNUSED_PARAMETER(context);
+#endif
+    return ExecutionContext::NoError;
+}
+
 static sljit_sw callFunction(
     Call* code,
     uint8_t* bp,
@@ -23,16 +37,15 @@ static sljit_sw callFunction(
     Instance* instance = context->instance;
     Function* target = instance->function(code->index());
 
-    sljit_sw error = ExecutionContext::NoError;
     try {
         target->interpreterCall(context->state, bp, code->stackOffsets(), code->parameterOffsetsSize(), code->resultOffsetsSize());
     } catch (Exception* exception) {
         context->capturedException = exception;
         context->error = ExecutionContext::CapturedException;
-        error = ExecutionContext::CapturedException;
+        return ExecutionContext::CapturedException;
     }
 
-    return error;
+    return finishCall(code, context);
 }
 
 static sljit_sw callFunctionIndirect(
@@ -61,16 +74,15 @@ static sljit_sw callFunctionIndirect(
         return ExecutionContext::IndirectCallTypeMismatchError;
     }
 
-    sljit_sw error = ExecutionContext::NoError;
     try {
         target->interpreterCall(context->state, bp, code->stackOffsets(), code->parameterOffsetsSize(), code->resultOffsetsSize());
     } catch (Exception* exception) {
         context->capturedException = exception;
         context->error = ExecutionContext::CapturedException;
-        error = ExecutionContext::CapturedException;
+        return ExecutionContext::CapturedException;
     }
 
-    return error;
+    return finishCall(code, context);
 }
 
 static sljit_sw callFunctionIndirectM64(
@@ -99,16 +111,15 @@ static sljit_sw callFunctionIndirectM64(
         return ExecutionContext::IndirectCallTypeMismatchError;
     }
 
-    sljit_sw error = ExecutionContext::NoError;
     try {
         target->interpreterCall(context->state, bp, code->stackOffsets(), code->parameterOffsetsSize(), code->resultOffsetsSize());
     } catch (Exception* exception) {
         context->capturedException = exception;
         context->error = ExecutionContext::CapturedException;
-        error = ExecutionContext::CapturedException;
+        return ExecutionContext::CapturedException;
     }
 
-    return error;
+    return finishCall(code, context);
 }
 
 static sljit_sw callFunctionRef(
@@ -130,16 +141,15 @@ static sljit_sw callFunctionRef(
         return ExecutionContext::CallRefTypeMismatchError;
     }
 
-    sljit_sw error = ExecutionContext::NoError;
     try {
         target->interpreterCall(context->state, bp, code->stackOffsets(), code->parameterOffsetsSize(), code->resultOffsetsSize());
     } catch (Exception* exception) {
         context->capturedException = exception;
         context->error = ExecutionContext::CapturedException;
-        error = ExecutionContext::CapturedException;
+        return ExecutionContext::CapturedException;
     }
 
-    return error;
+    return finishCall(code, context);
 }
 
 static sljit_sw shuffleTailCallSelfArguments(uint8_t* bp, ByteCodeStackOffset* offsets, sljit_uw parameterOffsetCount)
@@ -374,7 +384,13 @@ static void emitCall(sljit_compiler* compiler, Instruction* instr)
         || instr->opcode() == ByteCode::ReturnCallIndirectM64Opcode
         || instr->opcode() == ByteCode::ReturnCallRefOpcode;
 
-    if (instr->opcode() == ByteCode::ReturnCallOpcode && context->compiler->module()->function(returnCall->index()) == context->compiler->moduleFunction()) {
+#if defined(WALRUS_PROFILER)
+    bool isSelfTailCall = false;
+#else
+    bool isSelfTailCall = instr->opcode() == ByteCode::ReturnCallOpcode && context->compiler->module()->function(returnCall->index()) == context->compiler->moduleFunction();
+#endif
+
+    if (isSelfTailCall) {
         // Detect memory offset instr for copy all oprands related to memory
         bool hasMemoryArgument = false;
         for (uint32_t i = 0; i < instr->paramCount(); i++) {
@@ -457,6 +473,9 @@ static void emitCall(sljit_compiler* compiler, Instruction* instr)
     }
 
     sljit_jump* jump = sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, ExecutionContext::NoError);
+#if defined(WALRUS_PROFILER)
+    context->profileCallLabels.push_back({ instr->byteCode(), sljit_emit_label(compiler) });
+#endif
 
     for (auto it : functionType->result().types()) {
         ASSERT(VARIABLE_TYPE(*operand) != Instruction::ConstPtr);

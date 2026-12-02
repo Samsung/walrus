@@ -22,6 +22,7 @@
 #include "runtime/Function.h"
 #include "runtime/JITExec.h"
 #include "runtime/Memory.h"
+#include "runtime/Instance.h"
 #include "interpreter/ByteCode.h"
 
 #include <algorithm>
@@ -35,6 +36,7 @@ namespace Walrus {
 
 Profiler* Profiler::s_instance = nullptr;
 uint64_t Profiler::s_callSequence = 0;
+bool Profiler::s_windowOpen = true;
 
 constexpr uint8_t kProfileKeyframeRecord = 'K';
 constexpr uint8_t kProfileLayoutRecord = 'L';
@@ -412,6 +414,55 @@ size_t Profiler::collectStack(ExecutionState* state)
 void Profiler::snapshotFromJIT(ExecutionContext* context)
 {
     instance().snapshot(&context->state);
+}
+
+#if defined(WALRUS_ENABLE_JIT)
+const JITFunction* Profiler::profileJITFunction(Module* module, ModuleFunction* function)
+{
+    if (function->profileEntry() == nullptr) {
+        return nullptr;
+    }
+
+    if (function->profileJITFunction() == nullptr) {
+        module->jitCompile(&function, 1, module->jitFlags() | JITFlagValue::profileCode);
+    }
+
+    const JITFunction* profileFunction = function->profileJITFunction();
+    if (profileFunction == nullptr || !profileFunction->isCompiled()) {
+        return nullptr;
+    }
+    return profileFunction;
+}
+#endif
+
+uintptr_t Profiler::switchTargetFromJIT(ExecutionContext* context)
+{
+#if defined(WALRUS_ENABLE_JIT)
+    const void* site = context->profileSwitchSite;
+
+    if (site == nullptr) {
+        return 0;
+    }
+
+    context->profileSwitchSite = nullptr;
+    instance().m_pendingExit = 0;
+
+    ModuleFunction* function = context->state.currentFunction()->asDefinedFunction()->moduleFunction();
+    const JITFunction* target = nullptr;
+
+    if (s_windowOpen) {
+        target = instance().profileJITFunction(context->instance->module(), function);
+    }
+
+    context->profileCode = target != nullptr;
+    if (target == nullptr) {
+        target = function->jitFunction();
+    }
+    return target->callResume(site);
+#else
+    UNUSED_PARAMETER(context);
+    return 0;
+#endif
 }
 
 void Profiler::snapshot(ExecutionState* state)

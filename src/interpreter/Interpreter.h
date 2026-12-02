@@ -94,7 +94,18 @@ private:
 #if defined(WALRUS_ENABLE_JIT)
             if (moduleFunction->jitFunction() != nullptr) {
                 const JITFunction* jitFunc = moduleFunction->jitFunction();
+#if defined(WALRUS_PROFILER)
+                if (Profiler::isWindowOpen()) {
+                    const JITFunction* profileFunction = Profiler::instance().profileJITFunction(function->instance()->module(), moduleFunction);
+                    if (profileFunction != nullptr) {
+                        jitFunc = profileFunction;
+                    }
+                }
+#endif
                 ExecutionContext context(jitFunc->instanceConstData(), newState, function->instance());
+#if defined(WALRUS_PROFILER)
+                context.profileCode = jitFunc != moduleFunction->jitFunction();
+#endif
                 resultOffsets = jitFunc->call(context, newState.bp());
             } else
 #endif

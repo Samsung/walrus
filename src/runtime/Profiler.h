@@ -108,6 +108,7 @@ public:
         }
     }
 
+    static bool isWindowOpen() { return s_windowOpen; }
     static uint64_t nextCallSequence() { return ++s_callSequence; }
 
     bool hasFeature(Feature feature) const { return (m_features & feature) != 0; }
@@ -115,6 +116,10 @@ public:
     uint32_t pageShift() const { return m_pageShift; }
     uintptr_t* pendingExitAddress() { return &m_pendingExit; }
     static void snapshotFromJIT(ExecutionContext* context);
+    static uintptr_t switchTargetFromJIT(ExecutionContext* context);
+#if defined(WALRUS_ENABLE_JIT)
+    const JITFunction* profileJITFunction(Module* module, ModuleFunction* function);
+#endif
 
     uintptr_t addExitSite(const ProfileCounter* counter, uint32_t executed);
     void recordPendingExit(bool isUserException);
@@ -142,6 +147,7 @@ private:
 
     static Profiler* s_instance;
     static uint64_t s_callSequence;
+    static bool s_windowOpen;
 
     intptr_t m_budget;
     intptr_t m_interval;
