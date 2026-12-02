@@ -36,7 +36,8 @@ namespace Walrus {
 Profiler* Profiler::s_instance = nullptr;
 uint64_t Profiler::s_callSequence = 0;
 
-constexpr uint32_t kProfileSegmentShift = 10;
+constexpr uint8_t kProfileKeyframeRecord = 'K';
+constexpr uint8_t kProfileLayoutRecord = 'L';
 
 static uint64_t environmentValue(const char* name, uint64_t defaultValue)
 {
@@ -140,7 +141,6 @@ Profiler::Profiler()
     , m_memoryCount(0)
     , m_blockCount(0)
     , m_snapshotCount(0)
-    , m_keyframeCount(0)
     , m_pendingExit(0)
     , m_output(nullptr)
 {
@@ -164,16 +164,16 @@ Profiler::Profiler()
         path = "walrus.profile";
     }
 
-    m_output = fopen(path, "w");
+    m_output = fopen(path, "wb");
     RELEASE_ASSERT(m_output != nullptr);
 
-    fprintf(m_output, "walrus-profile 6\n");
+    fprintf(m_output, "walrus-profile 7\n");
     fprintf(m_output, "interval %" PRIdPTR "\n", m_interval);
     fprintf(m_output, "keyframe-interval %" PRIu32 "\n", m_keyframeInterval);
     fprintf(m_output, "page-shift %" PRIu32 "\n", m_pageShift);
-    fprintf(m_output, "segment-shift %" PRIu32 "\n", kProfileSegmentShift);
     fprintf(m_output, "features block%s%s%s\n", hasFeature(MemoryFeature) ? " memory" : "",
             hasFeature(ExitFeature) ? " exit" : "", hasFeature(StackFeature) ? " stack" : "");
+    fprintf(m_output, "data\n");
 }
 
 void Profiler::instrument(ModuleFunction* function, uint32_t functionIndex, Vector<uint8_t, std::allocator<uint8_t>>& byteCode,
@@ -450,36 +450,77 @@ void Profiler::snapshot(ExecutionState* state)
     }
 }
 
+void Profiler::writeVarint(uint64_t value)
+{
+    while (value >= 0x80) {
+        m_record.push_back(static_cast<uint8_t>(value | 0x80));
+        value >>= 7;
+    }
+    m_record.push_back(static_cast<uint8_t>(value));
+}
+
+void Profiler::writeRecord(uint8_t tag)
+{
+    uint8_t header[1 + 10];
+    size_t headerSize = 0;
+    uint64_t length = m_record.size();
+
+    header[headerSize++] = tag;
+    while (length >= 0x80) {
+        header[headerSize++] = static_cast<uint8_t>(length | 0x80);
+        length >>= 7;
+    }
+    header[headerSize++] = static_cast<uint8_t>(length);
+
+    fwrite(header, 1, headerSize, m_output);
+    fwrite(m_record.data(), 1, m_record.size(), m_output);
+    m_record.clear();
+}
+
 void Profiler::commitKeyframe()
 {
-    uint64_t id = m_snapshotCount - m_snapshots.size();
-    fprintf(m_output, "keyframe %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", m_keyframeCount++, id, m_snapshotCount - 1);
+    writeVarint(m_snapshotCount - m_snapshots.size());
+    writeVarint(m_snapshots.size());
 
     size_t entry = 0;
     size_t pageEntry = 0;
     size_t stackEntry = 0;
     for (const ProfileSnapshot& snapshot : m_snapshots) {
-        fprintf(m_output, "snapshot %" PRIu64 " %" PRIu64 " %zu %zu\n", id++, snapshot.m_instructions,
-                snapshot.m_entryEnd - entry, snapshot.m_pageEntryEnd - pageEntry);
+        writeVarint(snapshot.m_instructions);
+
+        writeVarint(snapshot.m_entryEnd - entry);
+        uint32_t nextSlot = 0;
         for (; entry < snapshot.m_entryEnd; entry++) {
-            fprintf(m_output, "%" PRIu32 " %" PRIu32 "\n", m_snapshotEntries[entry].m_slot, m_snapshotEntries[entry].m_count);
+            writeVarint(m_snapshotEntries[entry].m_slot - nextSlot);
+            writeVarint(m_snapshotEntries[entry].m_count);
+            nextSlot = m_snapshotEntries[entry].m_slot + 1;
         }
 
+        size_t memoryCount = 0;
+        for (size_t i = pageEntry; i < snapshot.m_pageEntryEnd; i++) {
+            if (i == pageEntry || m_pageEntries[i].m_memory != m_pageEntries[i - 1].m_memory) {
+                memoryCount++;
+            }
+        }
+
+        writeVarint(memoryCount);
         while (pageEntry < snapshot.m_pageEntryEnd) {
-            const ProfilePageEntry& first = m_pageEntries[pageEntry];
-            uint64_t segment = first.m_page >> kProfileSegmentShift;
+            uint32_t memory = m_pageEntries[pageEntry].m_memory;
             size_t end = pageEntry;
 
-            while (end < snapshot.m_pageEntryEnd && m_pageEntries[end].m_memory == first.m_memory
-                   && (m_pageEntries[end].m_page >> kProfileSegmentShift) == segment) {
+            while (end < snapshot.m_pageEntryEnd && m_pageEntries[end].m_memory == memory) {
                 end++;
             }
 
-            fprintf(m_output, "memory %" PRIu32 " %" PRIu64 " %zu\n", first.m_memory, segment, end - pageEntry);
+            writeVarint(memory);
+            writeVarint(end - pageEntry);
+            uint64_t nextPage = 0;
             for (; pageEntry < end; pageEntry++) {
                 const ProfilePageEntry& page = m_pageEntries[pageEntry];
-                fprintf(m_output, "%" PRIu64 " %" PRIu32 " %" PRIu32 "\n", page.m_page & ((static_cast<uint64_t>(1) << kProfileSegmentShift) - 1),
-                        page.m_reads, page.m_writes);
+                writeVarint(page.m_page - nextPage);
+                writeVarint(page.m_reads);
+                writeVarint(page.m_writes);
+                nextPage = page.m_page + 1;
             }
         }
 
@@ -487,16 +528,22 @@ void Profiler::commitKeyframe()
             continue;
         }
 
-        fprintf(m_output, "stack %zu %zu\n", snapshot.m_keepDepth, snapshot.m_stackEntryEnd - stackEntry);
+        writeVarint(snapshot.m_keepDepth);
+        writeVarint(snapshot.m_stackEntryEnd - stackEntry);
         for (; stackEntry < snapshot.m_stackEntryEnd; stackEntry++) {
-            fprintf(m_output, stackEntry + 1 < snapshot.m_stackEntryEnd ? "%" PRIu32 " " : "%" PRIu32 "\n", m_stackEntries[stackEntry]);
+            writeVarint(m_stackEntries[stackEntry]);
         }
     }
 
+    writeVarint(m_exits.size());
     for (const ProfileExit& exit : m_exits) {
-        fprintf(m_output, "exit %" PRIu64 " %s %" PRIu32 " %" PRIu32 "\n",
-                exit.m_snapshotId, exit.m_isUserException ? "exception" : "trap", exit.m_slot, static_cast<uint32_t>(exit.m_skipped));
+        writeVarint(exit.m_snapshotId);
+        writeVarint(exit.m_isUserException ? 1 : 0);
+        writeVarint(exit.m_slot);
+        writeVarint(exit.m_skipped);
     }
+
+    writeRecord(kProfileKeyframeRecord);
 
     m_snapshots.clear();
     m_snapshotEntries.clear();
@@ -524,19 +571,24 @@ void Profiler::finish()
         return a.m_memory < b.m_memory;
     });
 
-    fprintf(m_output, "layout %zu %" PRIu32 " %zu\n", m_functions.size(), m_blockCount, m_memoryLayouts.size());
+    writeVarint(m_functions.size());
+    writeVarint(m_blockCount);
+    writeVarint(m_memoryLayouts.size());
     for (const ProfileFunctionInfo& function : m_functions) {
-        fprintf(m_output, "function %" PRIu32 " %" PRIu32 " %" PRIu32 "\n", function.m_functionIndex, function.m_firstSlot, function.m_blockCount);
+        writeVarint(function.m_functionIndex);
+        writeVarint(function.m_firstSlot);
+        writeVarint(function.m_blockCount);
     }
     for (const ProfileModuleInfo& module : m_modules) {
         for (uint32_t i = 0; i < module.m_blockCount; i++) {
-            fprintf(m_output, "block %" PRIu32 " %" PRIu32 "\n", module.m_firstSlot + i, module.m_counters[i].m_length);
+            writeVarint(module.m_counters[i].m_length);
         }
     }
     for (const ProfileMemoryLayout& memory : m_memoryLayouts) {
-        fprintf(m_output, "memory %" PRIu32 " %" PRIu64 "\n", memory.m_memory, memory.m_pageCount);
+        writeVarint(memory.m_memory);
+        writeVarint(memory.m_pageCount);
     }
-    fprintf(m_output, "end\n");
+    writeRecord(kProfileLayoutRecord);
     fclose(m_output);
     m_output = nullptr;
 }

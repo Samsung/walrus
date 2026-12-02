@@ -134,6 +134,8 @@ private:
     static Profiler& create();
     NEVER_INLINE void snapshot(ExecutionState* state);
     void commitKeyframe();
+    void writeVarint(uint64_t value);
+    void writeRecord(uint8_t tag);
     uint32_t slotOf(const ProfileCounter* counter) const;
     void collectPages(Memory* memory);
     size_t collectStack(ExecutionState* state);
@@ -149,7 +151,6 @@ private:
     uint32_t m_memoryCount;
     uint32_t m_blockCount;
     uint64_t m_snapshotCount;
-    uint64_t m_keyframeCount;
     uintptr_t m_pendingExit;
     std::vector<ProfileFunctionInfo> m_functions;
     std::vector<ProfileModuleInfo> m_modules;
@@ -166,6 +167,7 @@ private:
     std::vector<uint64_t> m_currentSequences;
     std::vector<uint32_t> m_currentSlots;
     std::vector<uint32_t> m_stackEntries;
+    std::vector<uint8_t> m_record;
     FILE* m_output;
 };
 
