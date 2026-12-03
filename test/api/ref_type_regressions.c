@@ -40,7 +40,7 @@ static wasm_extern_vec_t instance_exports(wasm_instance_t* instance)
     return exports;
 }
 
-static void globaltype_copy_retains_composite(wasm_store_t* store)
+static void reflected_globaltype_uses_simple_type(wasm_store_t* store)
 {
     wasm_module_t* module = module_from_wat(store, "global_composite");
     wasm_importtype_vec_t imports;
@@ -49,8 +49,10 @@ static void globaltype_copy_retains_composite(wasm_store_t* store)
     const wasm_globaltype_t* declared =
         wasm_externtype_as_globaltype_const(wasm_importtype_type(imports.data[0]));
     check(declared != NULL, "reflected concrete global type");
-    check(wasm_valtype_heapkind(wasm_globaltype_content(declared)) == WASM_HEAP_DEFINED,
-          "global type has concrete heap kind");
+    check(wasm_valtype_kind(wasm_globaltype_content(declared)) == WASM_ANYREF,
+          "concrete global type is reflected as anyref");
+    check(wasm_valtype_heapkind(wasm_globaltype_content(declared)) == WASM_HEAP_STRUCT,
+          "reflected global type has a simple heap kind");
     wasm_globaltype_t* copied = wasm_globaltype_copy(declared);
     wasm_importtype_vec_delete(&imports);
     wasm_module_delete(module);
@@ -60,7 +62,7 @@ static void globaltype_copy_retains_composite(wasm_store_t* store)
     value.kind = WASM_ANYREF;
     value.of.ref = NULL;
     wasm_global_t* global = wasm_global_new(store, copied, &value);
-    check(global != NULL, "copied concrete global type remains valid");
+    check(global != NULL, "copied simple global type remains valid");
     wasm_globaltype_delete(copied);
     wasm_global_delete(global);
 }
@@ -106,24 +108,30 @@ static wasm_trap_t* return_42(const wasm_val_vec_t* args, wasm_val_vec_t* result
     return NULL;
 }
 
-static void reflected_host_signature_retains_composites(wasm_store_t* store)
+static void reflected_host_signature_uses_simple_types(wasm_store_t* store)
 {
     wasm_module_t* module = module_from_wat(store, "ref_type_regressions");
     wasm_instance_t* instance = new_instance(store, module);
     wasm_extern_vec_t exports = instance_exports(instance);
     wasm_functype_t* echo_type = wasm_func_type(wasm_extern_as_func(exports.data[3]));
     wasm_functype_t* take_type = wasm_func_type(wasm_extern_as_func(exports.data[4]));
-    check(wasm_valtype_heapkind(wasm_functype_params(echo_type)->data[0]) == WASM_HEAP_DEFINED,
-          "nullable concrete argument reflected");
-    check(wasm_valtype_heapkind(wasm_functype_results(echo_type)->data[0]) == WASM_HEAP_DEFINED,
-          "nullable concrete result reflected");
-    check(wasm_valtype_heapkind(wasm_functype_params(take_type)->data[0]) == WASM_HEAP_DEFINED,
-          "non-null concrete argument reflected");
+    check(wasm_valtype_kind(wasm_functype_params(echo_type)->data[0]) == WASM_ANYREF,
+          "nullable concrete argument is reflected as anyref");
+    check(wasm_valtype_heapkind(wasm_functype_params(echo_type)->data[0]) == WASM_HEAP_STRUCT,
+          "nullable concrete argument has a simple heap kind");
+    check(wasm_valtype_kind(wasm_functype_results(echo_type)->data[0]) == WASM_ANYREF,
+          "nullable concrete result is reflected as anyref");
+    check(wasm_valtype_heapkind(wasm_functype_results(echo_type)->data[0]) == WASM_HEAP_STRUCT,
+          "nullable concrete result has a simple heap kind");
+    check(wasm_valtype_kind(wasm_functype_params(take_type)->data[0]) == WASM_ANYREF,
+          "non-null concrete argument is reflected as anyref");
+    check(wasm_valtype_heapkind(wasm_functype_params(take_type)->data[0]) == WASM_HEAP_STRUCT,
+          "non-null concrete argument has a simple heap kind");
     wasm_func_t* echo = wasm_func_new(store, echo_type, echo_reference);
     wasm_func_t* take = wasm_func_new(store, take_type, return_42);
     wasm_functype_delete(echo_type);
     wasm_functype_delete(take_type);
-    check(echo != NULL && take != NULL, "construct hosts from reflected concrete types");
+    check(echo != NULL && take != NULL, "construct hosts from reflected simple types");
 
     wasm_val_vec_t empty = WASM_EMPTY_VEC;
     wasm_val_t argument = WASM_INIT_VAL;
@@ -197,12 +205,12 @@ int main(int argc, char** argv)
     check(argc == 2, "select one reference-type regression");
     wasm_engine_t* engine = wasm_engine_new();
     wasm_store_t* store = wasm_store_new(engine);
-    if (strcmp(argv[1], "globaltype-lifetime") == 0) {
-        globaltype_copy_retains_composite(store);
+    if (strcmp(argv[1], "globaltype-simplification") == 0) {
+        reflected_globaltype_uses_simple_type(store);
     } else if (strcmp(argv[1], "defined-funcref-roundtrip") == 0) {
         defined_funcref_roundtrip(store);
     } else if (strcmp(argv[1], "reflected-host-signature") == 0) {
-        reflected_host_signature_retains_composites(store);
+        reflected_host_signature_uses_simple_types(store);
     } else if (strcmp(argv[1], "missing-type-info") == 0) {
         missing_canonical_type_info_is_rejected(store);
     } else {

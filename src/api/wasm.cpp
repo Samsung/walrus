@@ -153,41 +153,6 @@ struct wasm_valtype_t {
     Value::Type type;
 };
 
-// Holds one TypeStore reference to a concrete composite type, as Global and
-// Tag do, so a C API type copy can outlive the module that declared it.
-struct RetainedCompositeType {
-    explicit RetainedCompositeType(const CompositeType* t = nullptr)
-        : type(t)
-    {
-        if (type) {
-            TypeStore::AddRef(type);
-        }
-    }
-
-    RetainedCompositeType(const RetainedCompositeType& other)
-        : RetainedCompositeType(other.type)
-    {
-    }
-
-    RetainedCompositeType& operator=(const RetainedCompositeType& other)
-    {
-        RetainedCompositeType copy(other);
-        std::swap(type, copy.type);
-        return *this;
-    }
-
-    ~RetainedCompositeType()
-    {
-        if (type) {
-            TypeStore::ReleaseRef(type->subTypeList());
-        }
-    }
-
-    const CompositeType* type;
-};
-
-typedef std::vector<RetainedCompositeType> RetainedCompositeTypes;
-
 struct wasm_externtype_t {
     wasm_externtype_t(wasm_externkind_t k)
         : kind(k)
@@ -227,18 +192,11 @@ struct wasm_functype_t : wasm_externtype_t {
         wasm_valtype_vec_copy(&param, &params);
         wasm_valtype_vec_copy(&result, &results);
 
-        wasm_functype_t* copy = new wasm_functype_t(&param, &result);
-        copy->paramRefs = paramRefs;
-        copy->resultRefs = resultRefs;
-        return copy;
+        return new wasm_functype_t(&param, &result);
     }
 
     wasm_valtype_vec_t params;
     wasm_valtype_vec_t results;
-    // Concrete types of the DefinedRef/NullDefinedRef entries, in order.
-    // Only reflected function types have them.
-    RetainedCompositeTypes paramRefs;
-    RetainedCompositeTypes resultRefs;
 };
 
 struct wasm_globaltype_t : wasm_externtype_t {
@@ -249,30 +207,15 @@ struct wasm_globaltype_t : wasm_externtype_t {
     {
     }
 
-    wasm_globaltype_t(const GlobalType* type)
-        : wasm_externtype_t(WASM_EXTERN_GLOBAL)
-        , valtype(type->type().type())
-        , mut(type->isMutable() ? WASM_VAR : WASM_CONST)
-        , ref(type->type().ref())
-    {
-    }
-
-    wasm_globaltype_t(const wasm_globaltype_t& other)
-        : wasm_externtype_t(WASM_EXTERN_GLOBAL)
-        , valtype(other.valtype)
-        , mut(other.mut)
-        , ref(other.ref)
-    {
-    }
+    wasm_globaltype_t(const GlobalType* type);
 
     own wasm_globaltype_t* clone() const
     {
-        return new wasm_globaltype_t(*this);
+        return new wasm_globaltype_t(valtype, mut);
     }
 
     wasm_valtype_t valtype;
     wasm_mutability_t mut;
-    RetainedCompositeType ref;
 };
 
 struct wasm_tabletype_t : wasm_externtype_t {
@@ -783,16 +726,39 @@ static Value::Type ToWalrusValueType(const wasm_valkind_t& kind)
     }
 }
 
-static void FromWalrusValueTypes(const TypeVector& types, wasm_valtype_vec_t* out, RetainedCompositeTypes& refs)
+static Value::Type ToSimpleCAPIValueType(const Type& type)
+{
+    if (!type.isConcreteType()) {
+        return type.type();
+    }
+
+    ASSERT(type.ref());
+    bool nullable = type.isNullableRef();
+    switch (type.ref()->kind()) {
+    case ObjectType::FunctionKind:
+        return nullable ? Value::NullFuncRef : Value::FuncRef;
+    case ObjectType::StructKind:
+        return nullable ? Value::NullStructRef : Value::StructRef;
+    case ObjectType::ArrayKind:
+        return nullable ? Value::NullArrayRef : Value::ArrayRef;
+    default:
+        RELEASE_ASSERT_NOT_REACHED();
+        return Value::Void;
+    }
+}
+
+static void FromWalrusValueTypes(const TypeVector& types, wasm_valtype_vec_t* out)
 {
     wasm_valtype_vec_new_uninitialized(out, types.size());
     size_t refIndex = 0;
     for (size_t i = 0; i < types.size(); i++) {
         Value::Type type = types.types()[i];
+        const CompositeType* ref = nullptr;
         if (type == Value::DefinedRef || type == Value::NullDefinedRef) {
-            refs.emplace_back(refIndex < types.refs().size() ? types.refs()[refIndex++] : nullptr);
+            ASSERT(refIndex < types.refs().size());
+            ref = types.refs()[refIndex++];
         }
-        out->data[i] = new wasm_valtype_t(type);
+        out->data[i] = new wasm_valtype_t(ToSimpleCAPIValueType(Type(type, ref)));
     }
 }
 
@@ -923,8 +889,15 @@ static void ToWalrusValues(Value* results, const wasm_val_t* values, const uint3
 wasm_functype_t::wasm_functype_t(const FunctionType* type)
     : wasm_externtype_t(WASM_EXTERN_FUNC)
 {
-    FromWalrusValueTypes(type->param(), &params, paramRefs);
-    FromWalrusValueTypes(type->result(), &results, resultRefs);
+    FromWalrusValueTypes(type->param(), &params);
+    FromWalrusValueTypes(type->result(), &results);
+}
+
+wasm_globaltype_t::wasm_globaltype_t(const GlobalType* type)
+    : wasm_externtype_t(WASM_EXTERN_GLOBAL)
+    , valtype(ToSimpleCAPIValueType(type->type()))
+    , mut(type->isMutable() ? WASM_VAR : WASM_CONST)
+{
 }
 
 extern "C" {
@@ -1300,48 +1273,19 @@ own wasm_module_t* wasm_module_deserialize(wasm_store_t*, const wasm_byte_vec_t*
 // Function Instances
 static FunctionType* ToWalrusFunctionType(const wasm_functype_t* ft, bool canonicalize = false)
 {
-    size_t paramRefsCount = 0;
-    size_t resultRefsCount = 0;
-    for (size_t i = 0; i < ft->params.size; ++i) {
-        Value::Type type = ft->params.data[i]->type;
-        paramRefsCount += type == Value::DefinedRef || type == Value::NullDefinedRef;
-    }
-    for (size_t i = 0; i < ft->results.size; ++i) {
-        Value::Type type = ft->results.data[i]->type;
-        resultRefsCount += type == Value::DefinedRef || type == Value::NullDefinedRef;
-    }
-
-    FunctionType* functionType = new FunctionType(ft->params.size, paramRefsCount,
-                                                  ft->results.size, resultRefsCount, true,
+    FunctionType* functionType = new FunctionType(ft->params.size, 0,
+                                                  ft->results.size, 0, true,
                                                   canonicalize ? reinterpret_cast<const CompositeType**>(TypeStore::NoIndex) : nullptr);
     TypeVector* params = functionType->initParam();
     TypeVector* results = functionType->initResult();
 
-    size_t paramRefIndex = 0;
     for (uint32_t i = 0; i < ft->params.size; i++) {
         const wasm_valtype_t* valtype = ft->params.data[i];
         params->setType(i, valtype->type);
-        if (valtype->type == Value::DefinedRef || valtype->type == Value::NullDefinedRef) {
-            const CompositeType* ref = paramRefIndex < ft->paramRefs.size() ? ft->paramRefs[paramRefIndex].type : nullptr;
-            if (!ref) {
-                delete functionType;
-                return nullptr;
-            }
-            params->setRef(paramRefIndex++, ref);
-        }
     }
-    size_t resultRefIndex = 0;
     for (uint32_t i = 0; i < ft->results.size; i++) {
         const wasm_valtype_t* valtype = ft->results.data[i];
         results->setType(i, valtype->type);
-        if (valtype->type == Value::DefinedRef || valtype->type == Value::NullDefinedRef) {
-            const CompositeType* ref = resultRefIndex < ft->resultRefs.size() ? ft->resultRefs[resultRefIndex].type : nullptr;
-            if (!ref) {
-                delete functionType;
-                return nullptr;
-            }
-            results->setRef(resultRefIndex++, ref);
-        }
     }
 
     functionType->initDone();
@@ -1351,12 +1295,7 @@ static FunctionType* ToWalrusFunctionType(const wasm_functype_t* ft, bool canoni
 own wasm_func_t* wasm_func_new(
     wasm_store_t* store, const wasm_functype_t* ft, wasm_func_callback_t callback)
 {
-    auto typeOwner = std::shared_ptr<wasm_functype_t>(ft->clone(), wasm_functype_delete);
-    FunctionType* reflected = ToWalrusFunctionType(typeOwner.get());
-    if (!reflected) {
-        return nullptr;
-    }
-    auto functionType = std::shared_ptr<FunctionType>(reflected, [typeOwner](FunctionType* type) { delete type; });
+    auto functionType = std::shared_ptr<FunctionType>(ToWalrusFunctionType(ft));
     ImportedFunction* func = ImportedFunction::createImportedFunction(
         store->get(),
         functionType.get(),
@@ -1406,12 +1345,7 @@ own wasm_func_t* wasm_func_new_with_env(
     void* env, void (*finalizer)(void*))
 {
     // TODO: finalizer
-    auto typeOwner = std::shared_ptr<wasm_functype_t>(ft->clone(), wasm_functype_delete);
-    FunctionType* reflected = ToWalrusFunctionType(typeOwner.get());
-    if (!reflected) {
-        return nullptr;
-    }
-    auto functionType = std::shared_ptr<FunctionType>(reflected, [typeOwner](FunctionType* type) { delete type; });
+    auto functionType = std::shared_ptr<FunctionType>(ToWalrusFunctionType(ft));
     ImportedFunction* func = ImportedFunction::createImportedFunction(
         store->get(),
         functionType.get(),
@@ -1522,17 +1456,13 @@ own wasm_trap_t* wasm_func_call(
 own wasm_global_t* wasm_global_new(
     wasm_store_t* store, const wasm_globaltype_t* gt, const wasm_val_t* val)
 {
-    Value::Type kind = gt->valtype.type;
-    if ((kind == Value::DefinedRef || kind == Value::NullDefinedRef) && !gt->ref.type) {
-        return nullptr;
-    }
-    Type declaredType(kind, gt->ref.type);
+    Type declaredType(gt->valtype.type);
     if (!CheckWalrusType(declaredType, val)) {
         return nullptr;
     }
     Value value = ToWalrusValue(*val);
     Global* glob = Global::createGlobal(store->get(), value,
-                                        MutableType(declaredType.type(), declaredType.ref(), gt->mut));
+                                        MutableType(declaredType.type(), gt->mut));
     return new wasm_global_t(glob, gt->clone());
 }
 
