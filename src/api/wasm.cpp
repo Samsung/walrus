@@ -587,7 +587,9 @@ static bool CheckWalrusRefType(const Type& type, const wasm_ref_t* ref)
         if (type == Value::DefinedRef || type == Value::NullDefinedRef) {
             const CompositeType* expected = type.ref();
             const CompositeType* actual = obj->objectTypeInfo();
-            return expected != nullptr && actual != nullptr && expected->isSubTypeOf(actual);
+            ASSERT(expected != nullptr);
+            // Host functions created through wasm_func_new have no canonical type.
+            return actual != nullptr && expected->isSubTypeOf(actual);
         }
 
         Object::Kind kind = obj->kind();
@@ -662,10 +664,7 @@ static Type GetNextWalrusType(const TypeVector& types, Value::Type type, size_t&
         return Type(type);
     }
 
-    if (refIndex >= types.refs().size() || types.refs()[refIndex] == nullptr) {
-        return Type(Value::Void);
-    }
-
+    ASSERT(refIndex < types.refs().size());
     return Type(type, types.refs()[refIndex++]);
 }
 
@@ -1273,8 +1272,7 @@ own wasm_module_t* wasm_module_deserialize(wasm_store_t*, const wasm_byte_vec_t*
 // Function Instances
 static FunctionType* ToWalrusFunctionType(const wasm_functype_t* ft, bool canonicalize = false)
 {
-    FunctionType* functionType = new FunctionType(ft->params.size, 0,
-                                                  ft->results.size, 0, true,
+    FunctionType* functionType = new FunctionType(ft->params.size, 0, ft->results.size, 0, true,
                                                   canonicalize ? reinterpret_cast<const CompositeType**>(TypeStore::NoIndex) : nullptr);
     TypeVector* params = functionType->initParam();
     TypeVector* results = functionType->initResult();
@@ -2094,7 +2092,7 @@ const wasm_ref_t* wasm_foreign_as_ref_const(const wasm_foreign_t* foreign)
 
 wasm_foreign_t* wasm_ref_as_foreign(wasm_ref_t* ref)
 {
-    return ref && !(reinterpret_cast<uintptr_t>(ref->get()) & 1)
+    return ref && !ref->isI31()
             && ref->get()->kind() == Object::ForeignKind
         ? static_cast<wasm_foreign_t*>(ref)
         : nullptr;
@@ -2124,7 +2122,7 @@ const wasm_ref_t* wasm_func_as_ref_const(const wasm_func_t* subclass)
 
 wasm_func_t* wasm_ref_as_func(wasm_ref_t* ref)
 {
-    return ref && !(reinterpret_cast<uintptr_t>(ref->get()) & 1)
+    return ref && !ref->isI31()
             && ref->get()->isFunction()
         ? static_cast<wasm_func_t*>(ref)
         : nullptr;
