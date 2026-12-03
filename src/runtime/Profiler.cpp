@@ -38,8 +38,18 @@ Profiler* Profiler::s_instance = nullptr;
 uint64_t Profiler::s_callSequence = 0;
 bool Profiler::s_windowOpen = false;
 
+constexpr char kProfileMagic[4] = { 'W', 'P', 'R', 'F' };
+constexpr uint32_t kProfileFormatVersion = 8;
+constexpr uint8_t kProfileHeaderRecord = 'H';
 constexpr uint8_t kProfileKeyframeRecord = 'K';
 constexpr uint8_t kProfileLayoutRecord = 'L';
+
+enum ProfileEntryTag : uint64_t {
+    ProfileEntryNextCount = 0,
+    ProfileEntryJumpCount = 1,
+    ProfileEntryNextRun = 2,
+    ProfileEntryJumpSame = 3,
+};
 
 static uint64_t environmentValue(const char* name, uint64_t defaultValue)
 {
@@ -169,13 +179,13 @@ Profiler::Profiler()
     m_output = fopen(path, "wb");
     RELEASE_ASSERT(m_output != nullptr);
 
-    fprintf(m_output, "walrus-profile 7\n");
-    fprintf(m_output, "interval %" PRIdPTR "\n", m_interval);
-    fprintf(m_output, "keyframe-interval %" PRIu32 "\n", m_keyframeInterval);
-    fprintf(m_output, "page-shift %" PRIu32 "\n", m_pageShift);
-    fprintf(m_output, "features block%s%s%s\n", hasFeature(MemoryFeature) ? " memory" : "",
-            hasFeature(ExitFeature) ? " exit" : "", hasFeature(StackFeature) ? " stack" : "");
-    fprintf(m_output, "data\n");
+    fwrite(kProfileMagic, 1, sizeof(kProfileMagic), m_output);
+    writeVarint(kProfileFormatVersion);
+    writeVarint(m_interval);
+    writeVarint(m_keyframeInterval);
+    writeVarint(m_pageShift);
+    writeVarint(m_features);
+    writeRecord(kProfileHeaderRecord);
     start();
 }
 
@@ -576,10 +586,36 @@ void Profiler::commitKeyframe()
 
         writeVarint(snapshot.m_entryEnd - entry);
         uint32_t nextSlot = 0;
+        uint32_t lastCount = 0;
+        uint64_t run = 0;
         for (; entry < snapshot.m_entryEnd; entry++) {
-            writeVarint(m_snapshotEntries[entry].m_slot - nextSlot);
-            writeVarint(m_snapshotEntries[entry].m_count);
+            uint64_t jump = m_snapshotEntries[entry].m_slot - nextSlot;
+            uint32_t count = m_snapshotEntries[entry].m_count;
             nextSlot = m_snapshotEntries[entry].m_slot + 1;
+
+            if (jump == 0 && count == lastCount) {
+                run++;
+                continue;
+            }
+
+            if (run != 0) {
+                writeVarint(run << 2 | ProfileEntryNextRun);
+                run = 0;
+            }
+
+            if (count == lastCount) {
+                writeVarint(jump << 2 | ProfileEntryJumpSame);
+            } else if (jump == 0) {
+                writeVarint(static_cast<uint64_t>(count) << 2 | ProfileEntryNextCount);
+            } else {
+                writeVarint(static_cast<uint64_t>(count) << 2 | ProfileEntryJumpCount);
+                writeVarint(jump);
+            }
+            lastCount = count;
+        }
+
+        if (run != 0) {
+            writeVarint(run << 2 | ProfileEntryNextRun);
         }
 
         size_t memoryCount = 0;

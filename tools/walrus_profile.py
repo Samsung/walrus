@@ -12,8 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+MAGIC = b'WPRF'
+FORMAT_VERSION = 8
+HEADER_RECORD = ord('H')
 KEYFRAME_RECORD = ord('K')
 LAYOUT_RECORD = ord('L')
+
+ENTRY_NEXT_COUNT = 0
+ENTRY_JUMP_COUNT = 1
+ENTRY_NEXT_RUN = 2
+ENTRY_JUMP_SAME = 3
 
 
 def read_leb(data, pos):
@@ -85,14 +93,18 @@ class Keyframe:
 
 class Profile:
     def __init__(self):
-        self.header = {}
+        self.version = None
+        self.interval = None
+        self.keyframe_interval = None
+        self.page_shift = None
+        self.features = []
         self.keyframes = []
         self.functions = []
         self.lengths = []
         self.memories = []
 
     def has_feature(self, name):
-        return name in self.header['features']
+        return name in self.features
 
     def snapshots(self):
         for keyframe in self.keyframes:
@@ -114,10 +126,26 @@ def read_keyframe(profile, reader):
         id += 1
 
         slot = 0
-        for _ in range(reader.read()):
-            slot += reader.read()
-            snapshot.entries.append((slot, reader.read()))
-            slot += 1
+        count = 0
+        remaining = reader.read()
+        while remaining > 0:
+            value = reader.read()
+            tag = value & 3
+            value >>= 2
+            run = 1
+            if tag == ENTRY_NEXT_COUNT:
+                count = value
+            elif tag == ENTRY_JUMP_COUNT:
+                count = value
+                slot += reader.read()
+            elif tag == ENTRY_NEXT_RUN:
+                run = value
+            else:
+                slot += value
+            for _ in range(run):
+                snapshot.entries.append((slot, count))
+                slot += 1
+            remaining -= run
 
         for _ in range(reader.read()):
             memory = reader.read()
@@ -147,28 +175,41 @@ def read_layout(profile, reader):
     profile.memories = [(reader.read(), reader.read()) for _ in range(memories)]
 
 
+FEATURE_BITS = (('memory', 1), ('exit', 2), ('stack', 4))
+
+
+def read_header(profile, reader):
+    profile.version = reader.read()
+    profile.interval = reader.read()
+    profile.keyframe_interval = reader.read()
+    profile.page_shift = reader.read()
+    features = reader.read()
+    profile.features = ['block']
+    for name, bit in FEATURE_BITS:
+        if features & bit:
+            profile.features.append(name)
+
+
 def read_profile(path):
     with open(path, 'rb') as f:
         data = f.read()
 
+    if data[:len(MAGIC)] != MAGIC:
+        raise ValueError('%s: not a walrus profile' % path)
+
     profile = Profile()
-    pos = 0
-    while True:
-        end = data.index(b'\n', pos)
-        fields = data[pos:end].decode('ascii').split()
-        pos = end + 1
-        if fields == ['data']:
-            break
-        profile.header[fields[0]] = fields[1:]
-
-    if profile.header['walrus-profile'] != ['7']:
-        raise ValueError('%s: unsupported profile format %s' % (path, ' '.join(profile.header['walrus-profile'])))
-
+    pos = len(MAGIC)
     while pos < len(data):
         tag = data[pos]
         length, pos = read_leb(data, pos + 1)
         reader = Reader(data, pos)
-        if tag == KEYFRAME_RECORD:
+        if tag == HEADER_RECORD:
+            read_header(profile, reader)
+            if profile.version != FORMAT_VERSION:
+                raise ValueError('%s: unsupported profile format %d' % (path, profile.version))
+        elif profile.version is None:
+            raise ValueError('%s: missing header record' % path)
+        elif tag == KEYFRAME_RECORD:
             read_keyframe(profile, reader)
         elif tag == LAYOUT_RECORD:
             read_layout(profile, reader)
