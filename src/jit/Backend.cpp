@@ -1146,14 +1146,14 @@ JITCompiler::JITCompiler(Module* module, uint32_t JITFlags)
 #endif /* SLJIT_SEPARATE_VECTOR_REGISTERS */
     , m_stackTmpSize(0)
 {
-    if (module->m_jitModule != nullptr) {
-        ASSERT(module->m_jitModule->m_instanceConstData != nullptr);
-        m_tryBlockOffset = module->m_jitModule->m_instanceConstData->tryBlocks().size();
-    }
-
 #if defined(WALRUS_PROFILER)
     m_context.profileCode = (JITFlags & JITFlagValue::profileCode) != 0;
 #endif
+
+    if (!createsJITModule()) {
+        ASSERT(module->m_jitModule->m_instanceConstData != nullptr);
+        m_tryBlockOffset = module->m_jitModule->m_instanceConstData->tryBlocks().size();
+    }
 
     if (sljit_has_cpu_feature(SLJIT_HAS_CMOV)) {
         m_options |= JITCompiler::kHasCondMov;
@@ -1162,6 +1162,16 @@ JITCompiler::JITCompiler(Module* module, uint32_t JITFlags)
     if (hasShortAtomic()) {
         m_options |= JITCompiler::kHasShortAtomic;
     }
+}
+
+bool JITCompiler::createsJITModule()
+{
+#if defined(WALRUS_PROFILER)
+    if (m_context.profileCode) {
+        return true;
+    }
+#endif
+    return m_module->m_jitModule == nullptr;
 }
 
 void JITCompiler::compileFunction(JITFunction* jitFunc, bool isExternal)
@@ -1175,7 +1185,7 @@ void JITCompiler::compileFunction(JITFunction* jitFunc, bool isExternal)
         m_compiler = sljit_create_compiler(nullptr);
         sljit_compiler_set_user_data(m_compiler, reinterpret_cast<void*>(&m_context));
 
-        if (module()->m_jitModule == nullptr) {
+        if (createsJITModule()) {
             // Follows the declaration of FunctionDescriptor::ExternalDecl().
             // Frame stored in SLJIT_S0 (kFrameReg)
             // Instance stored in SLJIT_S1 (kInstanceReg)
@@ -1332,10 +1342,17 @@ void JITCompiler::generateCode()
 
         JITModule* moduleDescriptor = module()->m_jitModule;
 
-        if (moduleDescriptor == nullptr) {
+        if (createsJITModule()) {
             InstanceConstData* instanceConstData = new InstanceConstData(m_context.trapBlocks, tryBlocks());
             moduleDescriptor = new JITModule(instanceConstData, code);
+#if defined(WALRUS_PROFILER)
+            moduleDescriptor->m_codeSize = sljit_get_generated_code_size(m_compiler);
+            if (!m_context.profileCode) {
+                module()->m_jitModule = moduleDescriptor;
+            }
+#else
             module()->m_jitModule = moduleDescriptor;
+#endif
         } else {
             moduleDescriptor->m_instanceConstData->append(m_context.trapBlocks, tryBlocks());
             moduleDescriptor->m_codeBlocks.push_back(code);

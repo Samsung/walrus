@@ -272,6 +272,8 @@ public:
     {
         return m_profileJITFunction;
     }
+
+    void releaseProfileJITFunction();
 #endif
 #endif
 

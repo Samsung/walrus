@@ -40,6 +40,12 @@ struct ProfileFunctionInfo {
     uint32_t m_firstSlot;
     uint32_t m_blockCount;
     ProfileCounter* m_counters;
+    uint64_t m_score;
+};
+
+struct ProfileCodeEntry {
+    ModuleFunction* m_function;
+    uint32_t m_info;
 };
 
 struct ProfileModuleInfo {
@@ -118,8 +124,9 @@ public:
     static void snapshotFromJIT(ExecutionContext* context);
     static uintptr_t switchTargetFromJIT(ExecutionContext* context);
 #if defined(WALRUS_ENABLE_JIT)
-    const JITFunction* profileJITFunction(Module* module, ModuleFunction* function);
+    const JITFunction* profileJITFunction(ExecutionState& state, Module* module, ModuleFunction* function);
 #endif
+    void forgetProfileCode(ModuleFunction* function);
 
     uintptr_t addExitSite(const ProfileCounter* counter, uint32_t executed);
     void recordPendingExit(bool isUserException);
@@ -146,6 +153,9 @@ private:
     uint32_t slotOf(const ProfileCounter* counter) const;
     void collectPages(Memory* memory);
     size_t collectStack(ExecutionState* state);
+    void evictProfileCode(ExecutionState* state, size_t limit);
+    bool isActiveFunction(ModuleFunction* function) const;
+    void removeProfileCode(size_t index);
 
     static Profiler* s_instance;
     static uint64_t s_callSequence;
@@ -159,6 +169,8 @@ private:
     uint32_t m_memoryCount;
     uint32_t m_blockCount;
     uint64_t m_snapshotCount;
+    size_t m_codeBytes;
+    size_t m_codeCapacity;
     uintptr_t m_pendingExit;
     std::vector<ProfileFunctionInfo> m_functions;
     std::vector<ProfileModuleInfo> m_modules;
@@ -176,6 +188,8 @@ private:
     std::vector<uint32_t> m_currentSlots;
     std::vector<uint32_t> m_stackEntries;
     std::vector<uint8_t> m_record;
+    std::vector<ProfileCodeEntry> m_codeEntries;
+    std::vector<ModuleFunction*> m_activeFunctions;
     FILE* m_output;
 };
 

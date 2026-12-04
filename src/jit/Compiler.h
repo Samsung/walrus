@@ -924,6 +924,7 @@ public:
     std::vector<TryBlock>& tryBlocks() { return m_tryBlocks; }
     void initTryBlockStart() { m_tryBlockStart = m_tryBlocks.size(); }
     size_t tryBlockOffset() { return m_tryBlockOffset; }
+    bool createsJITModule();
 
 #if !defined(NDEBUG)
     static const char** byteCodeNames()

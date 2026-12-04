@@ -96,7 +96,7 @@ private:
                 const JITFunction* jitFunc = moduleFunction->jitFunction();
 #if defined(WALRUS_PROFILER)
                 if (Profiler::isWindowOpen()) {
-                    const JITFunction* profileFunction = Profiler::instance().profileJITFunction(function->instance()->module(), moduleFunction);
+                    const JITFunction* profileFunction = Profiler::instance().profileJITFunction(newState, function->instance()->module(), moduleFunction);
                     if (profileFunction != nullptr) {
                         jitFunc = profileFunction;
                     }

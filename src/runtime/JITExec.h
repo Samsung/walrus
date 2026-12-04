@@ -111,6 +111,9 @@ public:
     JITModule(InstanceConstData* instanceConstData, void* moduleStart)
         : m_instanceConstData(instanceConstData)
         , m_moduleStart(moduleStart)
+#if defined(WALRUS_PROFILER)
+        , m_codeSize(0)
+#endif
     {
     }
 
@@ -122,12 +125,18 @@ public:
     }
 
     InstanceConstData* instanceConstData() { return m_instanceConstData; }
+#if defined(WALRUS_PROFILER)
+    size_t codeSize() const { return m_codeSize; }
+#endif
 
 private:
     InstanceConstData* m_instanceConstData;
     void* m_moduleStart;
     // Does not include m_moduleStart code block
     std::vector<void*> m_codeBlocks;
+#if defined(WALRUS_PROFILER)
+    size_t m_codeSize;
+#endif
 };
 
 #if defined(WALRUS_PROFILER)
@@ -163,6 +172,7 @@ public:
     bool isCompiled() const { return m_exportEntry != nullptr; }
     void* exportEntry() const { return m_exportEntry; }
     InstanceConstData* instanceConstData() const { return m_module->instanceConstData(); }
+    JITModule* module() const { return m_module; }
     ByteCodeStackOffset* call(ExecutionContext& context, uint8_t* bp) const;
 
 #if defined(WALRUS_PROFILER)

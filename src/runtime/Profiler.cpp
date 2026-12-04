@@ -43,6 +43,7 @@ constexpr uint32_t kProfileFormatVersion = 8;
 constexpr uint8_t kProfileHeaderRecord = 'H';
 constexpr uint8_t kProfileKeyframeRecord = 'K';
 constexpr uint8_t kProfileLayoutRecord = 'L';
+constexpr size_t kProfileMinimumCodeCapacity = 1 << 20;
 
 enum ProfileEntryTag : uint64_t {
     ProfileEntryNextCount = 0,
@@ -153,6 +154,8 @@ Profiler::Profiler()
     , m_memoryCount(0)
     , m_blockCount(0)
     , m_snapshotCount(0)
+    , m_codeBytes(0)
+    , m_codeCapacity(environmentValue("WALRUS_PROFILE_CODE_CACHE", 16 << 20))
     , m_pendingExit(0)
     , m_output(nullptr)
 {
@@ -165,6 +168,11 @@ Profiler::Profiler()
     }
 
     m_budget = m_interval = static_cast<intptr_t>(interval);
+
+    if (m_codeCapacity < kProfileMinimumCodeCapacity) {
+        fprintf(stderr, "walrus profiler: WALRUS_PROFILE_CODE_CACHE must be at least %zu\n", kProfileMinimumCodeCapacity);
+        abort();
+    }
 
     if (m_pageShift > 24) {
         fprintf(stderr, "walrus profiler: WALRUS_PROFILE_PAGE_SHIFT must be in [1, 24]\n");
@@ -214,7 +222,7 @@ void Profiler::instrument(ModuleFunction* function, uint32_t functionIndex, Vect
         position += reinterpret_cast<const ByteCode*>(code + position)->getSize();
     }
 
-    m_functions.push_back({ functionIndex, m_blockCount, static_cast<uint32_t>(starts.size()), nullptr });
+    m_functions.push_back({ functionIndex, m_blockCount, static_cast<uint32_t>(starts.size()), nullptr, 0 });
     m_pendingFunctions.push_back(function);
     m_pendingLengths.insert(m_pendingLengths.end(), lengths.begin(), lengths.end());
     m_blockCount += starts.size();
@@ -428,14 +436,28 @@ void Profiler::snapshotFromJIT(ExecutionContext* context)
 }
 
 #if defined(WALRUS_ENABLE_JIT)
-const JITFunction* Profiler::profileJITFunction(Module* module, ModuleFunction* function)
+const JITFunction* Profiler::profileJITFunction(ExecutionState& state, Module* module, ModuleFunction* function)
 {
     if (function->profileEntry() == nullptr) {
         return nullptr;
     }
 
     if (function->profileJITFunction() == nullptr) {
+        if (m_codeBytes > m_codeCapacity * 2) {
+            evictProfileCode(&state, m_codeCapacity * 2);
+        }
+
         module->jitCompile(&function, 1, module->jitFlags() | JITFlagValue::profileCode);
+
+        const JITFunction* compiled = function->profileJITFunction();
+        if (compiled != nullptr && compiled->isCompiled()) {
+            uint32_t slot = slotOf(function->profileEntry());
+            auto info = std::upper_bound(m_functions.begin(), m_functions.end(), slot,
+                                         [](uint32_t slot, const ProfileFunctionInfo& info) { return slot < info.m_firstSlot; });
+
+            m_codeEntries.push_back({ function, static_cast<uint32_t>(info - m_functions.begin() - 1) });
+            m_codeBytes += compiled->module()->codeSize();
+        }
     }
 
     const JITFunction* profileFunction = function->profileJITFunction();
@@ -444,7 +466,72 @@ const JITFunction* Profiler::profileJITFunction(Module* module, ModuleFunction* 
     }
     return profileFunction;
 }
+
+void Profiler::evictProfileCode(ExecutionState* state, size_t limit)
+{
+    m_activeFunctions.clear();
+    for (ExecutionState* frame = state; frame != nullptr; frame = frame->parent()) {
+        Function* function = frame->currentFunction();
+        if (function != nullptr && function->kind() == Function::DefinedFunctionKind) {
+            m_activeFunctions.push_back(function->asDefinedFunction()->moduleFunction());
+        }
+    }
+
+    // Code of functions on the stack is left out because it cannot be freed while they are still running.
+    size_t activeBytes = 0;
+    for (const ProfileCodeEntry& entry : m_codeEntries) {
+        if (isActiveFunction(entry.m_function)) {
+            activeBytes += entry.m_function->profileJITFunction()->module()->codeSize();
+        }
+    }
+
+    if (m_codeBytes - activeBytes <= limit) {
+        return;
+    }
+
+    while (m_codeBytes - activeBytes > m_codeCapacity) {
+        size_t victim = m_codeEntries.size();
+        for (size_t i = 0; i < m_codeEntries.size(); i++) {
+            if (isActiveFunction(m_codeEntries[i].m_function)) {
+                continue;
+            }
+            if (victim == m_codeEntries.size() || m_functions[m_codeEntries[i].m_info].m_score < m_functions[m_codeEntries[victim].m_info].m_score) {
+                victim = i;
+            }
+        }
+
+        if (victim == m_codeEntries.size()) {
+            return;
+        }
+
+        ModuleFunction* function = m_codeEntries[victim].m_function;
+        removeProfileCode(victim);
+        function->releaseProfileJITFunction();
+    }
+}
+
+bool Profiler::isActiveFunction(ModuleFunction* function) const
+{
+    return std::find(m_activeFunctions.begin(), m_activeFunctions.end(), function) != m_activeFunctions.end();
+}
 #endif
+
+void Profiler::forgetProfileCode(ModuleFunction* function)
+{
+    for (size_t i = 0; i < m_codeEntries.size(); i++) {
+        if (m_codeEntries[i].m_function == function) {
+            removeProfileCode(i);
+            return;
+        }
+    }
+}
+
+void Profiler::removeProfileCode(size_t index)
+{
+    m_codeBytes -= m_codeEntries[index].m_function->profileJITFunction()->module()->codeSize();
+    m_codeEntries[index] = m_codeEntries.back();
+    m_codeEntries.pop_back();
+}
 
 uintptr_t Profiler::switchTargetFromJIT(ExecutionContext* context)
 {
@@ -462,13 +549,14 @@ uintptr_t Profiler::switchTargetFromJIT(ExecutionContext* context)
     const JITFunction* target = nullptr;
 
     if (s_windowOpen) {
-        target = instance().profileJITFunction(context->instance->module(), function);
+        target = instance().profileJITFunction(context->state, context->instance->module(), function);
     }
 
     context->profileCode = target != nullptr;
     if (target == nullptr) {
         target = function->jitFunction();
     }
+    context->currentInstanceConstData = target->instanceConstData();
     return target->callResume(site);
 #else
     UNUSED_PARAMETER(context);
@@ -519,15 +607,23 @@ void Profiler::snapshot(ExecutionState* state)
         return;
     }
 
-    for (const ProfileModuleInfo& module : m_modules) {
-        for (uint32_t i = 0; i < module.m_blockCount; i++) {
-            ProfileCounter& counter = module.m_counters[i];
+    for (ProfileFunctionInfo& function : m_functions) {
+        function.m_score /= 2;
+        for (uint32_t i = 0; i < function.m_blockCount; i++) {
+            ProfileCounter& counter = function.m_counters[i];
             if (counter.m_count != 0) {
-                m_snapshotEntries.push_back({ module.m_firstSlot + i, counter.m_count });
+                m_snapshotEntries.push_back({ function.m_firstSlot + i, counter.m_count });
+                function.m_score += static_cast<uint64_t>(counter.m_count) * counter.m_length;
                 counter.m_count = 0;
             }
         }
     }
+
+#if defined(WALRUS_ENABLE_JIT)
+    if (m_codeBytes > m_codeCapacity) {
+        evictProfileCode(state, m_codeCapacity);
+    }
+#endif
 
     size_t pageStart = m_snapshots.empty() ? 0 : m_snapshots.back().m_pageEntryEnd;
     for (Memory* memory : m_memories) {

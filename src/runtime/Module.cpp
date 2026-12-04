@@ -25,6 +25,9 @@
 #include "runtime/Tag.h"
 #include "runtime/Trap.h"
 #include "runtime/JITExec.h"
+#if defined(WALRUS_PROFILER)
+#include "runtime/Profiler.h"
+#endif
 #include "interpreter/ByteCode.h"
 #include "interpreter/Interpreter.h"
 #include "parser/WASMParser.h"
@@ -84,11 +87,22 @@ ModuleFunction::~ModuleFunction()
     }
 #if defined(WALRUS_PROFILER)
     if (m_profileJITFunction != nullptr) {
-        delete m_profileJITFunction;
+        Profiler::instance().forgetProfileCode(this);
+        releaseProfileJITFunction();
     }
 #endif
 #endif
 }
+
+#if defined(WALRUS_ENABLE_JIT) && defined(WALRUS_PROFILER)
+void ModuleFunction::releaseProfileJITFunction()
+{
+    JITModule* module = m_profileJITFunction->module();
+    delete m_profileJITFunction;
+    delete module;
+    m_profileJITFunction = nullptr;
+}
+#endif
 
 Module::~Module()
 {
