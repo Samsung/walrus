@@ -554,6 +554,9 @@ struct TryBlock {
     sljit_label* returnToLabel;
     std::vector<CatchBlock> catchBlocks;
     std::vector<sljit_jump*> throwJumps;
+#if defined(WALRUS_PROFILER)
+    std::vector<Instruction*> throwInstrs;
+#endif
 };
 
 class JITCompiler;
@@ -581,11 +584,20 @@ struct TrapBlock {
 };
 
 struct TrapJump {
+#if defined(WALRUS_PROFILER)
+    TrapJump(uint32_t jumpType, sljit_jump* jump, Instruction* instr)
+        : jumpType(jumpType)
+        , jump(jump)
+        , instr(instr)
+    {
+    }
+#else
     TrapJump(uint32_t jumpType, sljit_jump* jump)
         : jumpType(jumpType)
         , jump(jump)
     {
     }
+#endif
 
     bool operator<(const TrapJump& other) const
     {
@@ -594,6 +606,9 @@ struct TrapJump {
 
     uint32_t jumpType;
     sljit_jump* jump;
+#if defined(WALRUS_PROFILER)
+    Instruction* instr;
+#endif
 };
 
 struct MemoryInitArguments {
@@ -633,13 +648,30 @@ struct GCArrayCopyArguments {
     uint8_t log2Size;
 };
 
+#if defined(WALRUS_PROFILER)
+struct ProfileCallLabel {
+    const void* site;
+    sljit_label* label;
+};
+#endif
+
 struct CompileContext {
     CompileContext(Module* module, JITCompiler* compiler);
 
     static CompileContext* get(sljit_compiler* compiler);
 
+#if defined(WALRUS_PROFILER)
+    void add(SlowCase* slowCase)
+    {
+        slowCases.push_back(slowCase);
+        profileSlowCaseInstrs.push_back(profileInstr);
+    }
+    void appendTrapJump(uint32_t jumpType, sljit_jump* jump) { trapJumps.push_back(TrapJump(jumpType, jump, profileInstr)); }
+#else
     void add(SlowCase* slowCase) { slowCases.push_back(slowCase); }
     void appendTrapJump(uint32_t jumpType, sljit_jump* jump) { trapJumps.push_back(TrapJump(jumpType, jump)); }
+#endif
+    void appendThrowJump(sljit_jump* jump);
     void emitSlowCases(sljit_compiler* compiler);
 
     JITCompiler* compiler;
@@ -665,6 +697,13 @@ struct CompileContext {
     std::vector<SlowCase*> slowCases;
     std::vector<sljit_jump*> earlyReturns;
     std::vector<TrapJump> trapJumps;
+#if defined(WALRUS_PROFILER)
+    Instruction* profileInstr;
+    bool profileCode;
+    std::vector<Instruction*> profileSlowCaseInstrs;
+    std::vector<sljit_jump*> profileSnapshotCalls;
+    std::vector<ProfileCallLabel> profileCallLabels;
+#endif
 };
 
 struct VariableList {
@@ -885,6 +924,7 @@ public:
     std::vector<TryBlock>& tryBlocks() { return m_tryBlocks; }
     void initTryBlockStart() { m_tryBlockStart = m_tryBlocks.size(); }
     size_t tryBlockOffset() { return m_tryBlockOffset; }
+    bool createsJITModule();
 
 #if !defined(NDEBUG)
     static const char** byteCodeNames()
@@ -908,6 +948,9 @@ private:
         sljit_label* exportEntryLabel;
         bool isExported;
         size_t branchTableSize;
+#if defined(WALRUS_PROFILER)
+        std::vector<ProfileCallLabel> callLabels;
+#endif
     };
 
     void append(InstructionListItem* item);

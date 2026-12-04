@@ -2102,6 +2102,12 @@ static void compileFunction(JITCompiler* compiler)
             break;
         }
 #endif /* !NDEBUG */
+#if defined(WALRUS_PROFILER)
+        case ByteCode::ProfileBlockOpcode: {
+            compiler->append(byteCode, group, opcode, 0, 0);
+            break;
+        }
+#endif
         case ByteCode::JumpOpcode: {
             Jump* jump = reinterpret_cast<Jump*>(byteCode);
             compiler->appendBranch(jump, opcode, labels[COMPUTE_OFFSET(idx, jump->offset())], 0);
@@ -3702,7 +3708,15 @@ static void compileFunction(JITCompiler* compiler)
 
     Walrus::JITFunction* jitFunc = new JITFunction();
 
+#if defined(WALRUS_PROFILER)
+    if (compiler->JITFlags() & JITFlagValue::profileCode) {
+        function->setProfileJITFunction(jitFunc);
+    } else {
+        function->setJITFunction(jitFunc);
+    }
+#else
     function->setJITFunction(jitFunc);
+#endif
     compiler->compileFunction(jitFunc, true);
 }
 
@@ -3791,15 +3805,31 @@ const uint8_t* VariableList::getOperandDescriptor(Instruction* instr)
     return instr->getOperandDescriptor();
 }
 
+static bool isJITCompiled(ModuleFunction* function, uint32_t JITFlags)
+{
+#if defined(WALRUS_PROFILER)
+    if (JITFlags & JITFlagValue::profileCode) {
+        return function->profileJITFunction() != nullptr;
+    }
+#endif
+    return function->jitFunction() != nullptr;
+}
+
 void Module::jitCompile(ModuleFunction** functions, size_t functionsLength, uint32_t JITFlags)
 {
     JITCompiler compiler(this, JITFlags);
+
+#if defined(WALRUS_PROFILER)
+    if (!(JITFlags & JITFlagValue::profileCode)) {
+        m_jitFlags = JITFlags;
+    }
+#endif
 
     if (functionsLength == 0) {
         size_t functionCount = m_functions.size();
 
         for (size_t i = 0; i < functionCount; i++) {
-            if (m_functions[i]->jitFunction() == nullptr) {
+            if (!isJITCompiled(m_functions[i], JITFlags)) {
                 if (JITFlags & JITFlagValue::JITVerbose) {
                     printf("[[[[[[[  Function %3d  ]]]]]]]\n", static_cast<int>(i));
                 }
@@ -3810,7 +3840,7 @@ void Module::jitCompile(ModuleFunction** functions, size_t functionsLength, uint
         }
     } else {
         do {
-            if ((*functions)->jitFunction() == nullptr) {
+            if (!isJITCompiled(*functions, JITFlags)) {
                 if (JITFlags & JITFlagValue::JITVerbose) {
                     printf("[[[[[[[  Function %p  ]]]]]]]\n", *functions);
                 }
@@ -3828,7 +3858,13 @@ void Module::jitCompile(ModuleFunction** functions, size_t functionsLength, uint
 #if defined(__GLIBC__)
     // The analysis above frees everything it allocated, but the freed chunks are
     // small and scattered through the arena. malloc_trim() handle that problem.
+#if defined(WALRUS_PROFILER)
+    if (!(JITFlags & JITFlagValue::profileCode)) {
+        malloc_trim(0);
+    }
+#else
     malloc_trim(0);
+#endif
 #endif
 }
 

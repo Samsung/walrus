@@ -26,6 +26,9 @@
 #include "runtime/Store.h"
 #include "runtime/Tag.h"
 #include "interpreter/ByteCode.h"
+#if defined(WALRUS_PROFILER)
+#include "runtime/Profiler.h"
+#endif
 
 namespace Walrus {
 
@@ -83,12 +86,26 @@ private:
 
         ExecutionState newState(state, function, functionStackBase, requiredStackSize, owned);
         ByteCodeStackOffset* resultOffsets;
+#if defined(WALRUS_PROFILER)
+        newState.m_profileSequence = Profiler::nextCallSequence();
+#endif
 
         while (true) {
 #if defined(WALRUS_ENABLE_JIT)
             if (moduleFunction->jitFunction() != nullptr) {
                 const JITFunction* jitFunc = moduleFunction->jitFunction();
+#if defined(WALRUS_PROFILER)
+                if (Profiler::isWindowOpen()) {
+                    const JITFunction* profileFunction = Profiler::instance().profileJITFunction(newState, function->instance()->module(), moduleFunction);
+                    if (profileFunction != nullptr) {
+                        jitFunc = profileFunction;
+                    }
+                }
+#endif
                 ExecutionContext context(jitFunc->instanceConstData(), newState, function->instance());
+#if defined(WALRUS_PROFILER)
+                context.profileCode = jitFunc != moduleFunction->jitFunction();
+#endif
                 resultOffsets = jitFunc->call(context, newState.bp());
             } else
 #endif
@@ -123,6 +140,9 @@ private:
             // Support return call.
             function = newState.currentFunction()->asDefinedFunction();
             moduleFunction = function->moduleFunction();
+#if defined(WALRUS_PROFILER)
+            newState.m_profileSequence = Profiler::nextCallSequence();
+#endif
         }
     }
 

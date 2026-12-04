@@ -37,6 +37,10 @@
 #include "wasi/WASI02.h"
 #endif
 
+#if defined(WALRUS_PROFILER)
+#include "runtime/Profiler.h"
+#endif
+
 struct spectestseps : std::numpunct<char> {
     char do_thousands_sep() const { return '_'; }
     std::string do_grouping() const { return "\3"; }
@@ -158,6 +162,38 @@ static ExternalValue* findExternalValue(size_t value)
 
     externalValues.push_back(new ExternalValue(value));
     return externalValues.back();
+}
+
+static ImportedFunction* createWalrusImport(Store* store, const std::string& name)
+{
+    FunctionType* ft = store->getDefinedFunctionType(Store::NONE);
+
+    if (name == "profile_start") {
+        return ImportedFunction::createImportedFunction(
+            store,
+            ft,
+            [](ExecutionState& state, Value* argv, Value* result, void* data) {
+#if defined(WALRUS_PROFILER)
+                Profiler::instance().start();
+#endif
+            },
+            nullptr);
+    }
+
+    if (name == "profile_stop") {
+        return ImportedFunction::createImportedFunction(
+            store,
+            ft,
+            [](ExecutionState& state, Value* argv, Value* result, void* data) {
+#if defined(WALRUS_PROFILER)
+                Profiler::instance().stop(&state);
+#endif
+            },
+            nullptr);
+    }
+
+    printf("Error: %s:walrus function has not been found.\n", name.c_str());
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 static Trap::TrapResult executeModule(Store* store, Module* module,
@@ -291,6 +327,8 @@ static Trap::TrapResult executeModule(Store* store, Module* module,
                     },
                     nullptr));
             }
+        } else if (import->moduleName() == "walrus") {
+            importValues.push_back(createWalrusImport(store, import->fieldName()));
 #ifdef ENABLE_WASI
         } else if (import->moduleName() == "wasi_snapshot_preview1") {
             WASI::WasiFuncInfo* wasiImportFunc = WASI::find(import->fieldName());
@@ -1267,6 +1305,8 @@ static void runExports(Store* store, const std::string& filename, const std::vec
                         wasiImportFunc->ptr));
                 }
             }
+        } else if (import->moduleName() == "walrus") {
+            importValues.push_back(createWalrusImport(store, import->fieldName()));
         } else {
             fprintf(stderr, "error: module has imports, but imports are not supported\n");
             return;

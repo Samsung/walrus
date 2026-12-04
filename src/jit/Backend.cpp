@@ -29,6 +29,7 @@
 #include "runtime/Memory.h"
 #include "runtime/Table.h"
 #include "runtime/Tag.h"
+#include "runtime/Profiler.h"
 #include "jit/Compiler.h"
 #ifdef WALRUS_JITPERF
 #include "jit/PerfDump.h"
@@ -259,6 +260,10 @@ CompileContext::CompileContext(Module* module, JITCompiler* compiler)
     , currentTryBlock(InstanceConstData::globalTryBlock)
     , trapBlocksStart(0)
     , module(module)
+#if defined(WALRUS_PROFILER)
+    , profileInstr(nullptr)
+    , profileCode(false)
+#endif
 {
     // Compiler is not initialized yet.
     size_t offset = Instance::alignedSize();
@@ -450,6 +455,11 @@ static void simdOperandToArg(sljit_compiler* compiler, Operand* operand, JITArg&
 
 #include "FloatConvInl.h"
 #include "CallInl.h"
+
+#if defined(WALRUS_PROFILER)
+#include "ProfileInl.h"
+#endif
+
 #include "MemoryInl.h"
 #include "MemoryUtilInl.h"
 #include "TableInl.h"
@@ -470,15 +480,30 @@ static void simdOperandToArg(sljit_compiler* compiler, Operand* operand, JITArg&
 #include "SimdInl.h"
 #endif /* HAS_SIMD */
 
+void CompileContext::appendThrowJump(sljit_jump* jump)
+{
+    TryBlock& tryBlock = compiler->tryBlocks()[currentTryBlock];
+    tryBlock.throwJumps.push_back(jump);
+#if defined(WALRUS_PROFILER)
+    tryBlock.throwInstrs.push_back(profileInstr);
+#endif
+}
+
 void CompileContext::emitSlowCases(sljit_compiler* compiler)
 {
-    for (auto it : slowCases) {
-        SlowCase* slowCase = it;
+    for (size_t i = 0; i < slowCases.size(); i++) {
+        SlowCase* slowCase = slowCases[i];
 
+#if defined(WALRUS_PROFILER)
+        profileInstr = profileSlowCaseInstrs[i];
+#endif
         slowCase->emit(compiler);
         delete slowCase;
     }
     slowCases.clear();
+#if defined(WALRUS_PROFILER)
+    profileSlowCaseInstrs.clear();
+#endif
 }
 
 void SlowCase::emit(sljit_compiler* compiler)
@@ -1086,6 +1111,19 @@ void Label::emit(sljit_compiler* compiler)
     addInfo(Label::kHasLabelData);
 }
 
+static bool hasShortAtomic()
+{
+    static int result = -1;
+
+    if (result < 0) {
+        sljit_compiler* compiler = sljit_create_compiler(nullptr);
+        sljit_emit_enter(compiler, 0, SLJIT_ARGS0V(), 2, 0, 0);
+        result = sljit_emit_atomic_load(compiler, SLJIT_MOV_U16 | SLJIT_ATOMIC_TEST, SLJIT_R0, SLJIT_R1) != SLJIT_ERR_UNSUPPORTED;
+        sljit_free_compiler(compiler);
+    }
+    return result != 0;
+}
+
 JITCompiler::JITCompiler(Module* module, uint32_t JITFlags)
     : m_first(nullptr)
     , m_last(nullptr)
@@ -1108,7 +1146,11 @@ JITCompiler::JITCompiler(Module* module, uint32_t JITFlags)
 #endif /* SLJIT_SEPARATE_VECTOR_REGISTERS */
     , m_stackTmpSize(0)
 {
-    if (module->m_jitModule != nullptr) {
+#if defined(WALRUS_PROFILER)
+    m_context.profileCode = (JITFlags & JITFlagValue::profileCode) != 0;
+#endif
+
+    if (!createsJITModule()) {
         ASSERT(module->m_jitModule->m_instanceConstData != nullptr);
         m_tryBlockOffset = module->m_jitModule->m_instanceConstData->tryBlocks().size();
     }
@@ -1116,6 +1158,20 @@ JITCompiler::JITCompiler(Module* module, uint32_t JITFlags)
     if (sljit_has_cpu_feature(SLJIT_HAS_CMOV)) {
         m_options |= JITCompiler::kHasCondMov;
     }
+
+    if (hasShortAtomic()) {
+        m_options |= JITCompiler::kHasShortAtomic;
+    }
+}
+
+bool JITCompiler::createsJITModule()
+{
+#if defined(WALRUS_PROFILER)
+    if (m_context.profileCode) {
+        return true;
+    }
+#endif
+    return m_module->m_jitModule == nullptr;
 }
 
 void JITCompiler::compileFunction(JITFunction* jitFunc, bool isExternal)
@@ -1129,7 +1185,7 @@ void JITCompiler::compileFunction(JITFunction* jitFunc, bool isExternal)
         m_compiler = sljit_create_compiler(nullptr);
         sljit_compiler_set_user_data(m_compiler, reinterpret_cast<void*>(&m_context));
 
-        if (module()->m_jitModule == nullptr) {
+        if (createsJITModule()) {
             // Follows the declaration of FunctionDescriptor::ExternalDecl().
             // Frame stored in SLJIT_S0 (kFrameReg)
             // Instance stored in SLJIT_S1 (kInstanceReg)
@@ -1142,10 +1198,6 @@ void JITCompiler::compileFunction(JITFunction* jitFunc, bool isExternal)
             m_context.trapBlocks.push_back(TrapBlock(sljit_emit_label(m_compiler), returnToLabel));
             ASSERT(m_context.trapBlocksStart == 0);
             m_context.trapBlocksStart = 1;
-        }
-
-        if (sljit_emit_atomic_load(m_compiler, SLJIT_MOV_U16 | SLJIT_ATOMIC_TEST, SLJIT_R0, SLJIT_R1) != SLJIT_ERR_UNSUPPORTED) {
-            m_options |= JITCompiler::kHasShortAtomic;
         }
     }
 
@@ -1213,6 +1265,18 @@ void JITCompiler::compileFunction(JITFunction* jitFunc, bool isExternal)
     clear();
 }
 
+#ifdef WALRUS_JITPERF
+static bool isJITFunctionOf(ModuleFunction* function, JITFunction* jitFunc)
+{
+#if defined(WALRUS_PROFILER)
+    if (function->profileJITFunction() == jitFunc) {
+        return true;
+    }
+#endif
+    return function->jitFunction() == jitFunc;
+}
+#endif
+
 void JITCompiler::generateCode()
 {
     if (m_compiler == nullptr) {
@@ -1278,16 +1342,23 @@ void JITCompiler::generateCode()
 
         JITModule* moduleDescriptor = module()->m_jitModule;
 
-        if (moduleDescriptor == nullptr) {
+        if (createsJITModule()) {
             InstanceConstData* instanceConstData = new InstanceConstData(m_context.trapBlocks, tryBlocks());
             moduleDescriptor = new JITModule(instanceConstData, code);
+#if defined(WALRUS_PROFILER)
+            moduleDescriptor->m_codeSize = sljit_get_generated_code_size(m_compiler);
+            if (!m_context.profileCode) {
+                module()->m_jitModule = moduleDescriptor;
+            }
+#else
             module()->m_jitModule = moduleDescriptor;
+#endif
         } else {
             moduleDescriptor->m_instanceConstData->append(m_context.trapBlocks, tryBlocks());
             moduleDescriptor->m_codeBlocks.push_back(code);
         }
 
-        for (auto it : m_functionList) {
+        for (auto& it : m_functionList) {
             it.jitFunc->m_module = moduleDescriptor;
 
             if (!it.isExported) {
@@ -1308,6 +1379,21 @@ void JITCompiler::generateCode()
                     branchList++;
                 } while (branchList < end);
             }
+
+#if defined(WALRUS_PROFILER)
+            if (!it.callLabels.empty()) {
+                size_t count = it.callLabels.size();
+                ProfileCallResume* resumes = reinterpret_cast<ProfileCallResume*>(malloc(count * sizeof(ProfileCallResume)));
+
+                for (size_t i = 0; i < count; i++) {
+                    resumes[i].site = it.callLabels[i].site;
+                    resumes[i].address = sljit_get_label_addr(it.callLabels[i].label);
+                }
+                std::sort(resumes, resumes + count, [](const ProfileCallResume& a, const ProfileCallResume& b) { return a.site < b.site; });
+                it.jitFunc->m_callResumes = resumes;
+                it.jitFunc->m_callResumeCount = count;
+            }
+#endif
         }
     }
 
@@ -1331,7 +1417,7 @@ void JITCompiler::generateCode()
             size_t size = module()->numberOfFunctions();
             size_t functionIndex = std::numeric_limits<size_t>::max();
             for (size_t j = 0; j < size; j++) {
-                if (module()->function(j)->jitFunction() == m_functionList[i].jitFunc) {
+                if (isJITFunctionOf(module()->function(j), m_functionList[i].jitFunc)) {
                     functionIndex = j;
                     break;
                 }
@@ -1343,7 +1429,7 @@ void JITCompiler::generateCode()
                 if (exp->exportType() != Walrus::ExportType::Function) {
                     continue;
                 }
-                if (module()->function(exp->itemIndex())->jitFunction() == m_functionList[i].jitFunc) {
+                if (isJITFunctionOf(module()->function(exp->itemIndex()), m_functionList[i].jitFunc)) {
                     name += "_" + exp->name();
                     break;
                 }
@@ -1526,6 +1612,10 @@ void JITCompiler::emitBasicBlock(Instruction* from, Label* nextBlock)
             }
         }
 #endif /* WALRUS_JITPERF && !NDEBUG */
+
+#if defined(WALRUS_PROFILER)
+        m_context.profileInstr = item->asInstruction();
+#endif
 
         switch (item->group()) {
         case Instruction::Immediate: {
@@ -1805,6 +1895,12 @@ void JITCompiler::emitBasicBlock(Instruction* from, Label* nextBlock)
                 break;
             }
 #endif /* !NDEBUG */
+#if defined(WALRUS_PROFILER)
+            case ByteCode::ProfileBlockOpcode: {
+                emitProfileBlock(m_compiler, item->asInstruction());
+                break;
+            }
+#endif
             case ByteCode::EndOpcode: {
                 emitEnd(m_compiler, item->asInstruction());
                 break;
@@ -1845,7 +1941,11 @@ void JITCompiler::emitProlog()
 #else /* !SLJIT_SEPARATE_VECTOR_REGISTERS */
     sljit_s32 saveds = (m_savedIntegerRegCount + 2) | SLJIT_ENTER_FLOAT(m_savedFloatRegCount) | SLJIT_ENTER_VECTOR(m_savedFloatRegCount);
 #endif /* SLJIT_SEPARATE_VECTOR_REGISTERS */
-    sljit_emit_enter(m_compiler, options, SLJIT_ARGS1(P, P_R), scratches, saveds, m_context.stackTmpStart + m_stackTmpSize);
+    sljit_sw localSize = m_context.stackTmpStart + m_stackTmpSize;
+#if defined(WALRUS_PROFILER)
+    localSize += kProfileSaveSize;
+#endif
+    sljit_emit_enter(m_compiler, options, SLJIT_ARGS1(P, P_R), scratches, saveds, localSize);
 
     sljit_emit_op1(m_compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), kContextOffset, SLJIT_R0, 0);
 
@@ -1886,6 +1986,12 @@ void JITCompiler::emitEpilog()
     }
 
     m_context.emitSlowCases(m_compiler);
+#if defined(WALRUS_PROFILER)
+    emitProfileSnapshotStub(m_compiler, m_context.stackTmpStart + m_stackTmpSize);
+    func.callLabels.swap(m_context.profileCallLabels);
+    m_context.profileCallLabels.clear();
+    emitProfileExitStubs(m_compiler, m_tryBlockStart);
+#endif
     emitCatches(m_compiler, &m_context, m_tryBlockStart);
 
     std::vector<TrapJump>& trapJumps = m_context.trapJumps;
@@ -1946,6 +2052,13 @@ void JITCompiler::emitEpilog()
     if (trapJumps.size() > 0 || m_tryBlockStart < m_tryBlocks.size()) {
         lastLabel = sljit_emit_label(m_compiler);
 
+#if defined(WALRUS_PROFILER)
+        sljit_emit_op1(m_compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), kContextOffset);
+        sljit_emit_icall(m_compiler, SLJIT_CALL, SLJIT_ARGS1(W, P), SLJIT_IMM, GET_FUNC_ADDR(sljit_sw, Profiler::switchTargetFromJIT));
+        sljit_jump* noSwitch = sljit_emit_cmp(m_compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+        sljit_emit_ijump(m_compiler, SLJIT_JUMP, SLJIT_R0, 0);
+        sljit_set_label(noSwitch, sljit_emit_label(m_compiler));
+#endif
         sljit_emit_op1(m_compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), kContextOffset);
         sljit_emit_op_dst(m_compiler, SLJIT_GET_RETURN_ADDRESS, SLJIT_R1, 0);
         sljit_emit_icall(m_compiler, SLJIT_CALL, SLJIT_ARGS2(W, W, W), SLJIT_IMM, GET_FUNC_ADDR(sljit_sw, getTrapHandler));

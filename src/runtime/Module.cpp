@@ -25,6 +25,9 @@
 #include "runtime/Tag.h"
 #include "runtime/Trap.h"
 #include "runtime/JITExec.h"
+#if defined(WALRUS_PROFILER)
+#include "runtime/Profiler.h"
+#endif
 #include "interpreter/ByteCode.h"
 #include "interpreter/Interpreter.h"
 #include "parser/WASMParser.h"
@@ -40,6 +43,12 @@ ModuleFunction::ModuleFunction(FunctionType* functionType)
     , m_functionType(functionType)
 #if defined(WALRUS_ENABLE_JIT)
     , m_jitFunction(nullptr)
+#if defined(WALRUS_PROFILER)
+    , m_profileJITFunction(nullptr)
+#endif
+#endif
+#if defined(WALRUS_PROFILER)
+    , m_profileEntry(nullptr)
 #endif
 {
 }
@@ -62,6 +71,9 @@ Module::Module(Store* store, WASMParsingResult& result)
     , m_tagTypes(std::move(result.m_tagTypes))
 #if defined(WALRUS_ENABLE_JIT)
     , m_jitModule(nullptr)
+#if defined(WALRUS_PROFILER)
+    , m_jitFlags(0)
+#endif
 #endif
 {
     store->appendModule(this);
@@ -73,8 +85,24 @@ ModuleFunction::~ModuleFunction()
     if (m_jitFunction != nullptr) {
         delete m_jitFunction;
     }
+#if defined(WALRUS_PROFILER)
+    if (m_profileJITFunction != nullptr) {
+        Profiler::instance().forgetProfileCode(this);
+        releaseProfileJITFunction();
+    }
+#endif
 #endif
 }
+
+#if defined(WALRUS_ENABLE_JIT) && defined(WALRUS_PROFILER)
+void ModuleFunction::releaseProfileJITFunction()
+{
+    JITModule* module = m_profileJITFunction->module();
+    delete m_profileJITFunction;
+    delete module;
+    m_profileJITFunction = nullptr;
+}
+#endif
 
 Module::~Module()
 {

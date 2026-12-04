@@ -32,6 +32,9 @@ class Module;
 class Instance;
 class JITFunction;
 class JITModule;
+#if defined(WALRUS_PROFILER)
+struct ProfileCounter;
+#endif
 
 struct WASMParsingResult;
 
@@ -41,6 +44,9 @@ enum JITFlagValue : uint32_t {
     JITVerboseColor = 1 << 2,
     disableRegAlloc = 1 << 3,
     disableBasicBlockOpt = 1 << 4,
+#if defined(WALRUS_PROFILER)
+    profileCode = 1 << 5,
+#endif
 };
 
 enum class SegmentMode {
@@ -254,6 +260,26 @@ public:
     {
         return m_jitFunction;
     }
+
+#if defined(WALRUS_PROFILER)
+    void setProfileJITFunction(JITFunction* jitFunction)
+    {
+        ASSERT(m_profileJITFunction == nullptr);
+        m_profileJITFunction = jitFunction;
+    }
+
+    JITFunction* profileJITFunction()
+    {
+        return m_profileJITFunction;
+    }
+
+    void releaseProfileJITFunction();
+#endif
+#endif
+
+#if defined(WALRUS_PROFILER)
+    ProfileCounter* profileEntry() const { return m_profileEntry; }
+    void setProfileEntry(ProfileCounter* entry) { m_profileEntry = entry; }
 #endif
 
 private:
@@ -269,6 +295,12 @@ private:
     Vector<CatchInfo, std::allocator<CatchInfo>> m_catchInfo;
 #if defined(WALRUS_ENABLE_JIT)
     JITFunction* m_jitFunction;
+#if defined(WALRUS_PROFILER)
+    JITFunction* m_profileJITFunction;
+#endif
+#endif
+#if defined(WALRUS_PROFILER)
+    ProfileCounter* m_profileEntry;
 #endif
 };
 
@@ -459,6 +491,9 @@ public:
 #if defined(WALRUS_ENABLE_JIT)
     /* Passing 0 as functionsLength compiles all functions. */
     void jitCompile(ModuleFunction** functions, size_t functionsLength, uint32_t JITFlags);
+#if defined(WALRUS_PROFILER)
+    uint32_t jitFlags() const { return m_jitFlags; }
+#endif
 #endif
 
 private:
@@ -484,6 +519,9 @@ private:
     TagTypeVector m_tagTypes;
 #if defined(WALRUS_ENABLE_JIT)
     JITModule* m_jitModule;
+#if defined(WALRUS_PROFILER)
+    uint32_t m_jitFlags;
+#endif
 #endif
 };
 
