@@ -50,6 +50,7 @@ public:
 
 private:
     int32_t spawn(int32_t startArg);
+    void freeThreadInstance(Instance* instance);
     static void* threadMain(void* data);
 
     Store* m_store;
@@ -59,6 +60,8 @@ private:
     ImportedFunction* m_spawnFunction;
     std::mutex m_spawnLock;
     int32_t m_nextThreadId;
+    // Reused by freeThreadInstance(), so exiting threads do not each allocate a list.
+    std::vector<Extern*> m_ownedExterns;
 
     static std::atomic<bool> s_spawned;
     static std::atomic<size_t> s_liveThreads;
