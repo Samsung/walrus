@@ -20,9 +20,13 @@
 #include "wasi/WASIThreads.h"
 #include "runtime/Exception.h"
 #include "runtime/Function.h"
+#include "runtime/Global.h"
 #include "runtime/Instance.h"
+#include "runtime/Memory.h"
 #include "runtime/Module.h"
 #include "runtime/Store.h"
+#include "runtime/Table.h"
+#include "runtime/Tag.h"
 #include "runtime/Trap.h"
 #include "runtime/Value.h"
 
@@ -33,7 +37,7 @@
 
 #if defined(ENABLE_GC) && defined(GC_THREADS)
 #include "GCUtil.h"
-#define WALRUS_GC_THREADS
+#define WALRUS_REGISTER_GC_THREADS
 #endif
 
 namespace Walrus {
@@ -45,6 +49,8 @@ static constexpr int32_t s_maxThreadId = 0x1FFFFFFF;
 static constexpr size_t s_threadStackSize = 8 * 1024 * 1024;
 
 struct ThreadStartData {
+    WASIThreads* threads;
+    Instance* instance;
     Function* startFunction;
     int32_t threadId;
     int32_t startArg;
@@ -67,7 +73,6 @@ WASIThreads::WASIThreads(Store* store, Module* module)
 
 void WASIThreads::setMainInstance(Instance* instance, const ExternVector& imports)
 {
-    std::lock_guard<std::mutex> guard(m_spawnLock);
     m_mainInstance = instance;
     m_imports = imports;
 }
@@ -119,24 +124,26 @@ int32_t WASIThreads::spawn(int32_t startArg)
     std::string startName("wasi_thread_start");
     Function* startFunction = data.result->resolveExportFunction(startName);
     if (!startFunction) {
+        freeThreadInstance(data.result);
         return -1;
     }
 
     const FunctionType* type = startFunction->functionType();
     const auto& params = type->param().types();
     if (params.size() != 2 || params[0] != Value::I32 || params[1] != Value::I32 || type->result().size() != 0) {
+        freeThreadInstance(data.result);
         return -1;
     }
 
     int32_t threadId = m_nextThreadId;
-    ThreadStartData* startData = new ThreadStartData{ startFunction, threadId, startArg };
+    ThreadStartData* startData = new ThreadStartData{ this, data.result, startFunction, threadId, startArg };
 
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, s_threadStackSize);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
 
-#ifdef WALRUS_GC_THREADS
+#ifdef WALRUS_REGISTER_GC_THREADS
     // The GC must suspend and scan every thread that executes Wasm.
     if (!s_spawned) {
         GC_allow_register_threads();
@@ -152,6 +159,7 @@ int32_t WASIThreads::spawn(int32_t startArg)
     if (error != 0) {
         s_liveThreads--;
         delete startData;
+        freeThreadInstance(data.result);
         return -1;
     }
 
@@ -162,11 +170,76 @@ int32_t WASIThreads::spawn(int32_t startArg)
 #endif
 }
 
+void WASIThreads::freeThreadInstance(Instance* instance)
+{
+    size_t importedFunctions = 0;
+    size_t importedTables = 0;
+    size_t importedMemories = 0;
+    size_t importedGlobals = 0;
+    size_t importedTags = 0;
+
+    for (ImportType* import : m_module->imports()) {
+        switch (import->importType()) {
+        case ImportType::Function:
+            importedFunctions++;
+            break;
+        case ImportType::Table:
+            importedTables++;
+            break;
+        case ImportType::Memory:
+            importedMemories++;
+            break;
+        case ImportType::Global:
+            importedGlobals++;
+            break;
+        case ImportType::Tag:
+            importedTags++;
+            break;
+        default:
+            break;
+        }
+    }
+
+    m_ownedExterns.clear();
+
+    // Only the WASI functions are cloned by spawn(), the other imports are shared.
+    for (size_t i = 0; i < importedFunctions; i++) {
+        if (instance->function(i)->kind() == Function::WasiFunctionKind) {
+            m_ownedExterns.push_back(instance->function(i));
+        }
+    }
+
+    for (size_t i = importedFunctions; i < m_module->numberOfFunctions(); i++) {
+        m_ownedExterns.push_back(instance->function(i));
+    }
+
+    for (size_t i = importedTables; i < m_module->numberOfTableTypes(); i++) {
+        m_ownedExterns.push_back(instance->table(i));
+    }
+
+    // Shared memories come from the main instance.
+    for (size_t i = importedMemories; i < m_module->numberOfMemoryTypes(); i++) {
+        if (!instance->memory(i)->isShared()) {
+            m_ownedExterns.push_back(instance->memory(i));
+        }
+    }
+
+    for (size_t i = importedGlobals; i < m_module->numberOfGlobalTypes(); i++) {
+        m_ownedExterns.push_back(instance->global(i));
+    }
+
+    for (size_t i = importedTags; i < m_module->numberOfTagTypes(); i++) {
+        m_ownedExterns.push_back(instance->tag(i));
+    }
+
+    m_store->removeInstance(instance, m_ownedExterns);
+}
+
 void* WASIThreads::threadMain(void* data)
 {
     ThreadStartData* startData = reinterpret_cast<ThreadStartData*>(data);
 
-#ifdef WALRUS_GC_THREADS
+#ifdef WALRUS_REGISTER_GC_THREADS
     struct GC_stack_base stackBase;
     if (GC_get_stack_base(&stackBase) != GC_SUCCESS || GC_register_my_thread(&stackBase) != GC_SUCCESS) {
         fprintf(stderr, "Error: cannot register thread %d to the GC\n", startData->threadId);
@@ -190,8 +263,13 @@ void* WASIThreads::threadMain(void* data)
         }
     }
 
+    {
+        std::lock_guard<std::mutex> guard(startData->threads->m_spawnLock);
+        startData->threads->freeThreadInstance(startData->instance);
+    }
+
     delete startData;
-#ifdef WALRUS_GC_THREADS
+#ifdef WALRUS_REGISTER_GC_THREADS
     GC_unregister_my_thread();
 #endif
     s_liveThreads--;

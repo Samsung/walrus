@@ -217,6 +217,8 @@ public:
 
     void appendExtern(Extern* ext);
 
+    void removeInstance(Instance* instance, const std::vector<Extern*>& ownedExterns);
+
     Instance* getLastInstance()
     {
         ASSERT(m_instances.size());
@@ -294,6 +296,8 @@ private:
     Vector<Component*> m_components;
     Vector<ComponentInstance*> m_componentInstances;
     Vector<Extern*> m_externs;
+    // Threads add and free instances while others run.
+    std::mutex m_objectListLock;
 
     std::mutex m_waiterListLock;
     std::vector<Waiter*> m_waiterList;
