@@ -1116,6 +1116,10 @@ JITCompiler::JITCompiler(Module* module, uint32_t JITFlags)
     if (sljit_has_cpu_feature(SLJIT_HAS_CMOV)) {
         m_options |= JITCompiler::kHasCondMov;
     }
+
+    if (sljit_has_cpu_feature(SLJIT_HAS_SHORT_ATOMIC)) {
+        m_options |= JITCompiler::kHasShortAtomic;
+    }
 }
 
 void JITCompiler::compileFunction(JITFunction* jitFunc, bool isExternal)
@@ -1142,10 +1146,6 @@ void JITCompiler::compileFunction(JITFunction* jitFunc, bool isExternal)
             m_context.trapBlocks.push_back(TrapBlock(sljit_emit_label(m_compiler), returnToLabel));
             ASSERT(m_context.trapBlocksStart == 0);
             m_context.trapBlocksStart = 1;
-        }
-
-        if (sljit_emit_atomic_load(m_compiler, SLJIT_MOV_U16 | SLJIT_ATOMIC_TEST, SLJIT_R0, SLJIT_R1) != SLJIT_ERR_UNSUPPORTED) {
-            m_options |= JITCompiler::kHasShortAtomic;
         }
     }
 
