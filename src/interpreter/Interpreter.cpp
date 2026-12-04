@@ -2201,9 +2201,9 @@ NextInstruction:
     {
         MemoryGrow* code = (MemoryGrow*)programCounter;
         Memory* m = memories[code->memIndex()];
-        auto oldSize = m->sizeInPageSize();
-        if (m->grow(readValue<uint32_t>(bp, code->srcOffset()) * (uint64_t)Memory::s_memoryPageSize)) {
-            writeValue<uint32_t>(bp, code->dstOffset(), oldSize);
+        uint64_t oldSize;
+        if (m->grow(readValue<uint32_t>(bp, code->srcOffset()) * (uint64_t)Memory::s_memoryPageSize, &oldSize)) {
+            writeValue<uint32_t>(bp, code->dstOffset(), oldSize / Memory::s_memoryPageSize);
         } else {
             writeValue<uint32_t>(bp, code->dstOffset(), -1);
         }
@@ -2215,10 +2215,10 @@ NextInstruction:
     {
         MemoryGrowM64* code = (MemoryGrowM64*)programCounter;
         Memory* m = memories[code->memIndex()];
-        auto oldSize = m->sizeInPageSize();
+        uint64_t oldSize;
         uint64_t value = readValue<uint64_t>(bp, code->srcOffset());
-        if (value < Memory::s_maxMemory64Grow && m->grow(value * (uint64_t)Memory::s_memoryPageSize)) {
-            writeValue<uint64_t>(bp, code->dstOffset(), oldSize);
+        if (value < Memory::s_maxMemory64Grow && m->grow(value * (uint64_t)Memory::s_memoryPageSize, &oldSize)) {
+            writeValue<uint64_t>(bp, code->dstOffset(), oldSize / Memory::s_memoryPageSize);
         } else {
             writeValue<uint64_t>(bp, code->dstOffset(), -1);
         }

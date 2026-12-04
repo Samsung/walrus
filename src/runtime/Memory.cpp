@@ -63,7 +63,18 @@ Memory::Memory(uint64_t initialSizeInByte, uint64_t maximumSizeInByte, bool isSh
             WALRUS_64_MEMORY_INITIAL_MMAP_RESERVED_ADDRESS_SIZE;
 #endif
         m_reservedSizeInByte = std::min(std::max(initialReservedSize, initialSizeInByte), m_maximumSizeInByte);
-        m_buffer = reinterpret_cast<uint8_t*>(mmap(NULL, m_reservedSizeInByte, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        m_buffer = reinterpret_cast<uint8_t*>(MAP_FAILED);
+        // Other threads keep using the buffer address, so a shared memory never moves.
+        // If the whole range cannot be reserved, growing beyond the reservation fails instead.
+        if (m_isShared && m_maximumSizeInByte > m_reservedSizeInByte && m_maximumSizeInByte <= std::numeric_limits<size_t>::max()) {
+            m_buffer = reinterpret_cast<uint8_t*>(mmap(NULL, m_maximumSizeInByte, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+            if (m_buffer != MAP_FAILED) {
+                m_reservedSizeInByte = m_maximumSizeInByte;
+            }
+        }
+        if (m_buffer == MAP_FAILED) {
+            m_buffer = reinterpret_cast<uint8_t*>(mmap(NULL, m_reservedSizeInByte, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        }
         if (UNLIKELY(m_buffer == MAP_FAILED)) {
             Trap::throwException("memory allocation failed");
         }
@@ -97,8 +108,17 @@ Memory::~Memory()
 #endif
 }
 
-bool Memory::grow(uint64_t growSizeInByte)
+bool Memory::grow(uint64_t growSizeInByte, uint64_t* oldSizeInByte)
 {
+    std::unique_lock<std::mutex> lock(m_sharedLock, std::defer_lock);
+    if (m_isShared) {
+        lock.lock();
+    }
+
+    if (oldSizeInByte) {
+        *oldSizeInByte = m_sizeInByte;
+    }
+
     uint64_t newSizeInByte = growSizeInByte + m_sizeInByte;
     if (newSizeInByte > m_sizeInByte && newSizeInByte <= m_maximumSizeInByte) {
 #if defined(WALRUS_USE_MMAP)
@@ -107,6 +127,8 @@ bool Memory::grow(uint64_t growSizeInByte)
                 return false;
             }
             m_sizeInByte = newSizeInByte;
+        } else if (m_isShared) {
+            return false;
         } else {
             auto newReservedSizeInByte = std::min(newSizeInByte * 2, m_maximumSizeInByte);
             auto newBuffer = reinterpret_cast<uint8_t*>(mmap(NULL, newReservedSizeInByte, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
@@ -317,6 +339,11 @@ void Memory::fillMemory(size_t start, uint8_t value, size_t size)
 
 void Memory::TargetBuffer::enque(Memory* memory)
 {
+    std::unique_lock<std::mutex> lock(memory->m_sharedLock, std::defer_lock);
+    if (memory->isShared()) {
+        lock.lock();
+    }
+
     next = memory->m_targetBuffers;
     buffer = memory->buffer();
     sizeInByte = memory->sizeInByte();
@@ -333,6 +360,11 @@ void Memory::TargetBuffer::deque(Memory* memory)
     // Cache is not initialized.
     if (sizeInByte == ~(size_t)0) {
         return;
+    }
+
+    std::unique_lock<std::mutex> lock(memory->m_sharedLock, std::defer_lock);
+    if (memory->isShared()) {
+        lock.lock();
     }
 
     TargetBuffer* current = memory->m_targetBuffers;
