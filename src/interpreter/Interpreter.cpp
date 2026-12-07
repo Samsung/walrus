@@ -31,6 +31,9 @@
 #include "runtime/Module.h"
 #include "runtime/Trap.h"
 #include "runtime/Tag.h"
+#if defined(WALRUS_PROFILER)
+#include "runtime/Profiler.h"
+#endif
 #include "util/MathOperation.h"
 
 #if defined(WALRUS_ENABLE_COMPUTED_GOTO) && !defined(WALRUS_64) && !defined(WALRUS_COMPUTED_GOTO_INTERPRETER_INIT_WITH_NULL)
@@ -3124,6 +3127,16 @@ NextInstruction:
         NEXT_INSTRUCTION();
     }
 #endif /* !NDEBUG */
+
+#if defined(WALRUS_PROFILER)
+    DEFINE_OPCODE(ProfileBlock)
+    {
+        ProfileBlock* code = (ProfileBlock*)programCounter;
+        Profiler::instance().countBlock(code->slot(), code->length());
+        ADD_PROGRAM_COUNTER(ProfileBlock);
+        NEXT_INSTRUCTION();
+    }
+#endif
 
     DEFINE_OPCODE(End)
     {

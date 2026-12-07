@@ -29,6 +29,9 @@
 #include "runtime/Memory.h"
 #include "runtime/Table.h"
 #include "runtime/Tag.h"
+#if defined(WALRUS_PROFILER)
+#include "runtime/Profiler.h"
+#endif
 #include "jit/Compiler.h"
 #ifdef WALRUS_JITPERF
 #include "jit/PerfDump.h"
@@ -450,6 +453,11 @@ static void simdOperandToArg(sljit_compiler* compiler, Operand* operand, JITArg&
 
 #include "FloatConvInl.h"
 #include "CallInl.h"
+
+#if defined(WALRUS_PROFILER)
+#include "ProfileInl.h"
+#endif
+
 #include "MemoryInl.h"
 #include "MemoryUtilInl.h"
 #include "TableInl.h"
@@ -1805,6 +1813,12 @@ void JITCompiler::emitBasicBlock(Instruction* from, Label* nextBlock)
                 break;
             }
 #endif /* !NDEBUG */
+#if defined(WALRUS_PROFILER)
+            case ByteCode::ProfileBlockOpcode: {
+                emitProfileBlock(m_compiler, item->asInstruction());
+                break;
+            }
+#endif
             case ByteCode::EndOpcode: {
                 emitEnd(m_compiler, item->asInstruction());
                 break;
@@ -1845,7 +1859,11 @@ void JITCompiler::emitProlog()
 #else /* !SLJIT_SEPARATE_VECTOR_REGISTERS */
     sljit_s32 saveds = (m_savedIntegerRegCount + 2) | SLJIT_ENTER_FLOAT(m_savedFloatRegCount) | SLJIT_ENTER_VECTOR(m_savedFloatRegCount);
 #endif /* SLJIT_SEPARATE_VECTOR_REGISTERS */
+#if defined(WALRUS_PROFILER)
+    sljit_emit_enter(m_compiler, options, SLJIT_ARGS1(P, P_R), scratches, saveds, m_context.stackTmpStart + m_stackTmpSize + kProfileSaveSize);
+#else
     sljit_emit_enter(m_compiler, options, SLJIT_ARGS1(P, P_R), scratches, saveds, m_context.stackTmpStart + m_stackTmpSize);
+#endif
 
     sljit_emit_op1(m_compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), kContextOffset, SLJIT_R0, 0);
 
@@ -1886,6 +1904,9 @@ void JITCompiler::emitEpilog()
     }
 
     m_context.emitSlowCases(m_compiler);
+#if defined(WALRUS_PROFILER)
+    emitProfileTickStub(m_compiler, m_context.stackTmpStart + m_stackTmpSize);
+#endif
     emitCatches(m_compiler, &m_context, m_tryBlockStart);
 
     std::vector<TrapJump>& trapJumps = m_context.trapJumps;
