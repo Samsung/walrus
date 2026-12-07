@@ -209,6 +209,15 @@ int main(void)
     check_function(ref);
     check(wasm_table_get(table, 1) == NULL, "null table entry");
     check(wasm_table_get(table, 2) == NULL, "out-of-range table entry");
+    wasm_foreign_t* foreign = wasm_foreign_new(store);
+    check(!wasm_table_grow(table, 1, wasm_foreign_as_ref(foreign)),
+          "reject incompatible table growth value");
+    check(wasm_table_size(table) == 2, "rejected growth keeps table size");
+    wasm_foreign_delete(foreign);
+    check(wasm_table_grow(table, 1, ref), "grow table with function reference");
+    wasm_ref_t* grown = wasm_table_get(table, 2);
+    check_function(grown);
+    wasm_ref_delete(grown);
     wasm_func_t* copied_func = wasm_func_copy(wasm_ref_as_func(ref));
     wasm_ref_delete(ref);
     check_function(wasm_func_as_ref(copied_func));

@@ -1548,7 +1548,7 @@ wasm_table_size_t wasm_table_size(const wasm_table_t* table)
 
 bool wasm_table_grow(wasm_table_t* table, wasm_table_size_t delta, wasm_ref_t* init)
 {
-    if (UNLIKELY(delta + table->get()->size() > table->get()->maximumSize())) {
+    if (UNLIKELY(delta + table->get()->size() > table->get()->maximumSize() || !CheckWalrusRefType(table->get()->type(), init))) {
         return false;
     }
 
