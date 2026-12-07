@@ -615,14 +615,17 @@ bool RegisterFile::reuseResult(uint8_t type, VariableList::Variable** reusableRe
     }
 #endif
 #if (defined SLJIT_32BIT_ARCHITECTURE && SLJIT_32BIT_ARCHITECTURE)
-    bool isInt64 = (type & Instruction::TypeMask) == Instruction::Int64Operand || (type & Instruction::TypeMask) == Instruction::Int64LowOperand;
+    bool isPair = (type & Instruction::TypeMask) == Instruction::Int64Operand || (type & Instruction::TypeMask) == Instruction::Int64LowOperand;
+#if (defined SLJIT_CONFIG_ARM_32 && SLJIT_CONFIG_ARM_32)
+    isPair |= (type & Instruction::TypeMask) == Instruction::V128Operand;
+#endif /* SLJIT_CONFIG_ARM_32 */
 #endif /* SLJIT_32BIT_ARCHITECTURE */
 
     for (uint32_t i = 0; i < 3; i++) {
         VariableList::Variable* variable = reusableRegs[i];
         if ((type & (Instruction::Src0Allowed << i)) && variable != nullptr && registers->check(variable->reg1, constraints)) {
 #if (defined SLJIT_32BIT_ARCHITECTURE && SLJIT_32BIT_ARCHITECTURE)
-            if (isInt64 && !registers->check(variable->reg2, constraints)) {
+            if (isPair && !registers->check(variable->reg2, constraints)) {
                 continue;
             }
 #endif /* SLJIT_32BIT_ARCHITECTURE */
@@ -634,7 +637,7 @@ bool RegisterFile::reuseResult(uint8_t type, VariableList::Variable** reusableRe
 
 #if (defined SLJIT_32BIT_ARCHITECTURE && SLJIT_32BIT_ARCHITECTURE)
             resultVariable->reg2 = variable->reg1;
-            if (isInt64) {
+            if (isPair) {
                 ASSERT(variable->reg1 != variable->reg2);
                 resultVariable->reg2 = variable->reg2;
                 registers->updateVariable(resultVariable->reg2, resultVariable);
