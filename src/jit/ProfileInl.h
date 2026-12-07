@@ -48,6 +48,21 @@ static void emitProfileBlock(sljit_compiler* compiler, Instruction* instr)
     sljit_set_label(skip, sljit_emit_label(compiler));
 }
 
+static void emitProfileAccess(sljit_compiler* compiler, sljit_sw targetBufferOffset, sljit_s32 addressReg, sljit_uw address, uint32_t access)
+{
+    if (access == 0 || !Profiler::instance().hasFeature(Profiler::MemoryFeature)) {
+        return;
+    }
+
+    sljit_sw field = targetBufferOffset + static_cast<sljit_sw>((access == Memory::WriteAccess) ? offsetof(Memory::TargetBuffer, lastWrite) : offsetof(Memory::TargetBuffer, lastRead));
+
+    if (addressReg == 0) {
+        sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(kInstanceReg), field, SLJIT_IMM, static_cast<sljit_sw>(address));
+    } else {
+        sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(kInstanceReg), field, addressReg, 0);
+    }
+}
+
 static void emitProfileScratchTransfer(sljit_compiler* compiler, sljit_sw base, bool load)
 {
     sljit_sw offset = base + sizeof(sljit_sw);

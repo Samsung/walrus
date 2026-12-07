@@ -19,6 +19,7 @@
 
 #include "Walrus.h"
 #include "runtime/Profiler.h"
+#include "runtime/Memory.h"
 #include "interpreter/ByteCode.h"
 
 #include <algorithm>
@@ -47,6 +48,43 @@ static uint64_t environmentValue(const char* name, uint64_t defaultValue)
     }
     uint64_t result = strtoull(value, nullptr, 10);
     return result != 0 ? result : defaultValue;
+}
+
+static uint32_t environmentFeatures(const char* name)
+{
+    const char* value = getenv(name);
+    if (value == nullptr || *value == '\0') {
+        return Profiler::AllFeatures;
+    }
+
+    static const struct {
+        const char* m_name;
+        uint32_t m_feature;
+    } names[] = {
+        { "block", 0 },
+        { "memory", Profiler::MemoryFeature },
+    };
+
+    uint32_t features = 0;
+    while (*value != '\0') {
+        size_t length = strcspn(value, ",");
+        size_t i = 0;
+        while (i < sizeof(names) / sizeof(names[0]) && (strlen(names[i].m_name) != length || strncmp(names[i].m_name, value, length) != 0)) {
+            i++;
+        }
+
+        if (i == sizeof(names) / sizeof(names[0])) {
+            fprintf(stderr, "walrus profiler: %s must be a comma separated list of block, memory\n", name);
+            abort();
+        }
+
+        features |= names[i].m_feature;
+        value += length;
+        if (*value == ',') {
+            value++;
+        }
+    }
+    return features;
 }
 
 template <typename F>
@@ -97,6 +135,9 @@ Profiler::Profiler()
     : m_budget(0)
     , m_interval(0)
     , m_lastSlot(NoSlot)
+    , m_pageShift(environmentValue("WALRUS_PROFILE_PAGE_SHIFT", 12))
+    , m_features(environmentFeatures("WALRUS_PROFILE_FEATURES"))
+    , m_memoryCount(0)
     , m_blockCount(0)
     , m_sampleCount(0)
     , m_committedFunctions(0)
@@ -113,8 +154,14 @@ Profiler::Profiler()
 
     m_budget = m_interval = static_cast<intptr_t>(interval);
 
+    if (m_pageShift > 24) {
+        fprintf(stderr, "walrus profiler: WALRUS_PROFILE_PAGE_SHIFT must be in [1, 24]\n");
+        abort();
+    }
+
     const char* path = getenv("WALRUS_PROFILE");
     if (path == nullptr || *path == '\0') {
+        m_features = 0;
         return;
     }
 
@@ -124,6 +171,8 @@ Profiler::Profiler()
     fwrite(kProfileMagic, 1, sizeof(kProfileMagic), m_output);
     writeVarint(kProfileFormatVersion);
     writeVarint(m_interval);
+    writeVarint(m_pageShift);
+    writeVarint(m_features);
     writeRecord(kProfileHeaderRecord);
 }
 
@@ -210,6 +259,36 @@ void Profiler::discardModule()
     m_blockCount = m_committedBlocks;
 }
 
+uint32_t Profiler::addMemory(Memory* memory)
+{
+    m_memories.push_back(memory);
+    return m_memoryCount++;
+}
+
+void Profiler::retireMemory(Memory* memory)
+{
+    auto it = std::find(m_memories.begin(), m_memories.end(), memory);
+    ASSERT(it != m_memories.end());
+    m_memories.erase(it);
+}
+
+void Profiler::sampleMemory(Memory* memory)
+{
+    size_t start = m_pageSamples.size();
+    memory->takeLastAccesses(m_pageSamples, m_pageShift);
+
+    if (m_pageSamples.size() == start) {
+        return;
+    }
+
+    writeVarint(memory->profileId());
+    writeVarint(m_pageSamples.size() - start);
+    for (size_t i = start; i < m_pageSamples.size(); i++) {
+        writeVarint(m_pageSamples[i]);
+    }
+    m_pageSamples.resize(start);
+}
+
 void Profiler::tickFromJIT()
 {
     instance().tick();
@@ -221,6 +300,22 @@ void Profiler::tick()
 
     writeVarint(m_lastSlot == NoSlot ? 0 : static_cast<uint64_t>(m_lastSlot) + 1);
     m_lastSlot = NoSlot;
+
+    if (hasFeature(MemoryFeature)) {
+        size_t accessed = 0;
+        for (Memory* memory : m_memories) {
+            if (memory->hasLastAccess()) {
+                accessed++;
+            }
+        }
+
+        writeVarint(accessed);
+        for (Memory* memory : m_memories) {
+            if (memory->hasLastAccess()) {
+                sampleMemory(memory);
+            }
+        }
+    }
 
     if (++m_sampleCount == kProfileSamplesPerRecord) {
         writeRecord(kProfileSampleRecord);

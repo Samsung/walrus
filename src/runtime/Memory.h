@@ -23,6 +23,12 @@
 #include "runtime/Store.h"
 #include <atomic>
 
+#if defined(WALRUS_PROFILER)
+#define PROFILE(code) code
+#else
+#define PROFILE(code)
+#endif
+
 namespace Walrus {
 
 class Store;
@@ -59,7 +65,18 @@ public:
         size_t sizeInByteM3;
         size_t sizeInByteM7;
         size_t sizeInByteM15;
+#if defined(WALRUS_PROFILER)
+        size_t lastRead;
+        size_t lastWrite;
+#endif
     };
+
+#if defined(WALRUS_PROFILER)
+    enum AccessKind : uint32_t{
+        ReadAccess = 1 << 0,
+        WriteAccess = 1 << 1,
+    };
+#endif
 
     static Memory* createMemory(Store* store, uint64_t initialSizeInByte, uint64_t maximumSizeInByte,
                                 bool isShared, bool is64);
@@ -96,6 +113,25 @@ public:
         return m_isShared;
     }
 
+#if defined(WALRUS_PROFILER)
+    void recordAccess(uint64_t address, AccessKind kind) const
+    {
+        if (kind == WriteAccess) {
+            m_lastWrite = static_cast<size_t>(address);
+        } else {
+            m_lastRead = static_cast<size_t>(address);
+        }
+    }
+
+    uint32_t profileId() const
+    {
+        return m_profileId;
+    }
+
+    bool hasLastAccess() const;
+    void takeLastAccesses(std::vector<uint64_t>& pages, uint32_t pageShift);
+#endif
+
     bool is64() const
     {
         return m_is64;
@@ -107,6 +143,9 @@ public:
     void load(ExecutionState& state, uint32_t offset, uint32_t addend, T* out) const
     {
         checkAccess(state, offset, sizeof(T), addend);
+#if defined(WALRUS_PROFILER)
+        recordAccess(static_cast<uint64_t>(offset) + addend, ReadAccess);
+#endif
 
         memcpyEndianAware(out, m_buffer, sizeof(T), m_sizeInByte, 0, offset + addend, sizeof(T));
     }
@@ -115,6 +154,9 @@ public:
     void loadM64(ExecutionState& state, uint64_t offset, uint64_t addend, T* out) const
     {
         checkAccessM64(state, offset, sizeof(T), addend);
+#if defined(WALRUS_PROFILER)
+        recordAccess(offset + addend, ReadAccess);
+#endif
 
         memcpyEndianAware(out, m_buffer, sizeof(T), m_sizeInByte, 0, static_cast<size_t>(offset + addend), sizeof(T));
     }
@@ -123,6 +165,9 @@ public:
     void load(ExecutionState& state, uint32_t offset, T* out) const
     {
         checkAccess(state, offset, sizeof(T));
+#if defined(WALRUS_PROFILER)
+        recordAccess(offset, ReadAccess);
+#endif
 #if defined(WALRUS_BIG_ENDIAN)
         *out = *(reinterpret_cast<T*>(&m_buffer[m_sizeInByte - sizeof(T) - offset]));
 #else
@@ -134,6 +179,9 @@ public:
     void loadM64(ExecutionState& state, uint64_t offset, T* out) const
     {
         checkAccessM64(state, offset, sizeof(T));
+#if defined(WALRUS_PROFILER)
+        recordAccess(offset, ReadAccess);
+#endif
 #if defined(WALRUS_BIG_ENDIAN)
         *out = *(reinterpret_cast<T*>(&m_buffer[m_sizeInByte - sizeof(T) - offset]));
 #else
@@ -148,12 +196,14 @@ public:
     void load(ExecutionState& state, uint32_t offset, TYPE* out) const                                              \
     {                                                                                                               \
         checkAccess(state, offset, sizeof(TYPE));                                                                   \
+        PROFILE(recordAccess(offset, ReadAccess));                                                                  \
         memcpyEndianAware(out, m_buffer, sizeof(TYPE), m_sizeInByte, 0, offset, sizeof(TYPE));                      \
     }                                                                                                               \
     template <typename T = TYPE>                                                                                    \
     void loadM64(ExecutionState& state, uint64_t offset, TYPE* out) const                                           \
     {                                                                                                               \
         checkAccessM64(state, offset, sizeof(TYPE));                                                                \
+        PROFILE(recordAccess(offset, ReadAccess));                                                                  \
         memcpyEndianAware(out, m_buffer, sizeof(TYPE), m_sizeInByte, 0, static_cast<size_t>(offset), sizeof(TYPE)); \
     }
     defineUnalignedLoad(uint64_t);
@@ -167,6 +217,9 @@ public:
     void store(ExecutionState& state, uint32_t offset, uint32_t addend, const T& val) const
     {
         checkAccess(state, offset, sizeof(T), addend);
+#if defined(WALRUS_PROFILER)
+        recordAccess(static_cast<uint64_t>(offset) + addend, WriteAccess);
+#endif
 
         memcpyEndianAware(m_buffer, &val, m_sizeInByte, sizeof(T), offset + addend, 0, sizeof(T));
     }
@@ -175,6 +228,9 @@ public:
     void storeM64(ExecutionState& state, uint64_t offset, uint64_t addend, const T& val) const
     {
         checkAccessM64(state, offset, sizeof(T), addend);
+#if defined(WALRUS_PROFILER)
+        recordAccess(offset + addend, WriteAccess);
+#endif
 
         memcpyEndianAware(m_buffer, &val, m_sizeInByte, sizeof(T), static_cast<size_t>(offset + addend), 0, sizeof(T));
     }
@@ -183,6 +239,9 @@ public:
     void store(ExecutionState& state, uint32_t offset, const T& val) const
     {
         checkAccess(state, offset, sizeof(T));
+#if defined(WALRUS_PROFILER)
+        recordAccess(offset, WriteAccess);
+#endif
 #if defined(WALRUS_BIG_ENDIAN)
         *(reinterpret_cast<T*>(&m_buffer[m_sizeInByte - sizeof(T) - offset])) = val;
 #else
@@ -194,6 +253,9 @@ public:
     void storeM64(ExecutionState& state, uint64_t offset, const T& val) const
     {
         checkAccessM64(state, offset, sizeof(T));
+#if defined(WALRUS_PROFILER)
+        recordAccess(offset, WriteAccess);
+#endif
 #if defined(WALRUS_BIG_ENDIAN)
         *(reinterpret_cast<T*>(&m_buffer[m_sizeInByte - sizeof(T) - offset])) = val;
 #else
@@ -214,6 +276,9 @@ public:
     void atomicLoad(ExecutionState& state, uint32_t offset, uint32_t addend, T* out) const
     {
         checkAtomicAccess(state, offset, sizeof(T), addend);
+#if defined(WALRUS_PROFILER)
+        recordAccess(static_cast<uint64_t>(offset) + addend, ReadAccess);
+#endif
         std::atomic<T>* shared = reinterpret_cast<std::atomic<T>*>(m_buffer + (offset + addend));
         *out = shared->load(std::memory_order_relaxed);
     }
@@ -222,6 +287,9 @@ public:
     void atomicLoadM64(ExecutionState& state, uint64_t offset, uint64_t addend, T* out) const
     {
         checkAtomicAccessM64(state, offset, sizeof(T), addend);
+#if defined(WALRUS_PROFILER)
+        recordAccess(offset + addend, ReadAccess);
+#endif
         std::atomic<T>* shared = reinterpret_cast<std::atomic<T>*>(m_buffer + (offset + addend));
         *out = shared->load(std::memory_order_relaxed);
     }
@@ -230,6 +298,9 @@ public:
     void atomicStore(ExecutionState& state, uint32_t offset, uint32_t addend, const T& val) const
     {
         checkAtomicAccess(state, offset, sizeof(T), addend);
+#if defined(WALRUS_PROFILER)
+        recordAccess(static_cast<uint64_t>(offset) + addend, WriteAccess);
+#endif
         std::atomic<T>* shared = reinterpret_cast<std::atomic<T>*>(m_buffer + (offset + addend));
         shared->store(val);
     }
@@ -238,6 +309,9 @@ public:
     void atomicStoreM64(ExecutionState& state, uint64_t offset, uint64_t addend, const T& val) const
     {
         checkAtomicAccessM64(state, offset, sizeof(T), addend);
+#if defined(WALRUS_PROFILER)
+        recordAccess(offset + addend, WriteAccess);
+#endif
         std::atomic<T>* shared = reinterpret_cast<std::atomic<T>*>(m_buffer + (offset + addend));
         shared->store(val);
     }
@@ -246,6 +320,9 @@ public:
     void atomicRmw(ExecutionState& state, uint32_t offset, uint32_t addend, const T& val, T* out, AtomicRmwOp operation) const
     {
         checkAtomicAccess(state, offset, sizeof(T), addend);
+#if defined(WALRUS_PROFILER)
+        recordAccess(static_cast<uint64_t>(offset) + addend, WriteAccess);
+#endif
         std::atomic<T>* shared = reinterpret_cast<std::atomic<T>*>(m_buffer + (offset + addend));
         doAtomicRmw(shared, val, out, operation);
     }
@@ -254,6 +331,9 @@ public:
     void atomicRmwM64(ExecutionState& state, uint64_t offset, uint64_t addend, const T& val, T* out, AtomicRmwOp operation) const
     {
         checkAtomicAccessM64(state, offset, sizeof(T), addend);
+#if defined(WALRUS_PROFILER)
+        recordAccess(offset + addend, WriteAccess);
+#endif
         std::atomic<T>* shared = reinterpret_cast<std::atomic<T>*>(m_buffer + (offset + addend));
         doAtomicRmw(shared, val, out, operation);
     }
@@ -262,6 +342,9 @@ public:
     void atomicRmwCmpxchg(ExecutionState& state, uint32_t offset, uint32_t addend, T expect, const T& replace, T* out) const
     {
         checkAtomicAccess(state, offset, sizeof(T), addend);
+#if defined(WALRUS_PROFILER)
+        recordAccess(static_cast<uint64_t>(offset) + addend, WriteAccess);
+#endif
         std::atomic<T>* shared = reinterpret_cast<std::atomic<T>*>(m_buffer + (offset + addend));
         shared->compare_exchange_weak(expect, replace);
         *out = expect;
@@ -271,6 +354,9 @@ public:
     void atomicRmwCmpxchgM64(ExecutionState& state, uint64_t offset, uint64_t addend, T expect, const T& replace, T* out) const
     {
         checkAtomicAccessM64(state, offset, sizeof(T), addend);
+#if defined(WALRUS_PROFILER)
+        recordAccess(offset + addend, WriteAccess);
+#endif
         std::atomic<T>* shared = reinterpret_cast<std::atomic<T>*>(m_buffer + (offset + addend));
         shared->compare_exchange_weak(expect, replace);
         *out = expect;
@@ -389,12 +475,14 @@ public:
     void store(ExecutionState& state, uint32_t offset, const TYPE& val) const                                        \
     {                                                                                                                \
         checkAccess(state, offset, sizeof(TYPE));                                                                    \
+        PROFILE(recordAccess(offset, WriteAccess));                                                                  \
         memcpyEndianAware(m_buffer, &val, m_sizeInByte, sizeof(TYPE), offset, 0, sizeof(TYPE));                      \
     }                                                                                                                \
     template <typename T = TYPE>                                                                                     \
     void storeM64(ExecutionState& state, uint64_t offset, const TYPE& val) const                                     \
     {                                                                                                                \
         checkAccessM64(state, offset, sizeof(TYPE));                                                                 \
+        PROFILE(recordAccess(offset, WriteAccess));                                                                  \
         memcpyEndianAware(m_buffer, &val, m_sizeInByte, sizeof(TYPE), static_cast<size_t>(offset), 0, sizeof(TYPE)); \
     }
     defineUnalignedStore(uint64_t);
@@ -435,6 +523,15 @@ private:
     Memory(uint64_t initialSizeInByte, uint64_t maximumSizeInByte, bool isShared, bool is64);
 
     void throwRangeException(ExecutionState& state, uint32_t offset, uint32_t addend, uint32_t size) const;
+
+#if defined(WALRUS_PROFILER)
+    void recordRange(uint64_t start, uint64_t size, AccessKind kind) const
+    {
+        if (size != 0) {
+            recordAccess(start, kind);
+        }
+    }
+#endif
 
     inline void checkAccess(ExecutionState& state, uint32_t offset, uint32_t size, uint32_t addend = 0) const
     {
@@ -484,6 +581,11 @@ private:
     uint64_t m_maximumSizeInByte;
     uint8_t* m_buffer;
     TargetBuffer* m_targetBuffers;
+#if defined(WALRUS_PROFILER)
+    mutable size_t m_lastRead;
+    mutable size_t m_lastWrite;
+    uint32_t m_profileId;
+#endif
     bool m_isShared;
     bool m_is64;
 };
