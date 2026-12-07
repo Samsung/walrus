@@ -28,6 +28,8 @@
 namespace Walrus {
 
 class Memory;
+class ExecutionState;
+struct ExecutionContext;
 
 struct ProfileFunctionInfo {
     uint32_t m_functionIndex;
@@ -39,7 +41,8 @@ class Profiler {
 public:
     enum Feature : uint32_t {
         MemoryFeature = 1 << 0,
-        AllFeatures = MemoryFeature,
+        StackFeature = 1 << 1,
+        AllFeatures = MemoryFeature | StackFeature,
     };
 
     static const uint32_t NoSlot = UINT32_MAX;
@@ -49,19 +52,21 @@ public:
         return s_instance != nullptr ? *s_instance : create();
     }
 
-    ALWAYS_INLINE void countBlock(uint32_t slot, uint32_t length)
+    ALWAYS_INLINE void countBlock(ExecutionState& state, uint32_t slot, uint32_t length)
     {
         m_budget -= length;
         if (UNLIKELY(m_budget <= 0)) {
             m_lastSlot = slot;
-            tick();
+            tick(&state);
         }
     }
+
+    static uint64_t nextCallSequence() { return ++s_callSequence; }
 
     bool hasFeature(Feature feature) const { return (m_features & feature) != 0; }
     intptr_t* budgetAddress() { return &m_budget; }
     uint32_t* lastSlotAddress() { return &m_lastSlot; }
-    static void tickFromJIT();
+    static void tickFromJIT(ExecutionContext* context);
 
     void instrument(ModuleFunction* function, uint32_t functionIndex, Vector<uint8_t, std::allocator<uint8_t>>& byteCode,
                     Vector<ModuleFunction::CatchInfo, std::allocator<ModuleFunction::CatchInfo>>& catchInfo);
@@ -75,12 +80,14 @@ private:
     Profiler();
 
     static Profiler& create();
-    NEVER_INLINE void tick();
+    NEVER_INLINE void tick(ExecutionState* state);
+    void sampleStack(ExecutionState* state);
     void sampleMemory(Memory* memory);
     void writeVarint(uint64_t value);
     void writeRecord(uint8_t tag);
 
     static Profiler* s_instance;
+    static uint64_t s_callSequence;
 
     intptr_t m_budget;
     intptr_t m_interval;
@@ -95,6 +102,9 @@ private:
     std::vector<ProfileFunctionInfo> m_functions;
     std::vector<uint32_t> m_lengths;
     std::vector<Memory*> m_memories;
+    std::vector<uint64_t> m_stackSequences;
+    std::vector<uint64_t> m_currentSequences;
+    std::vector<uint32_t> m_currentSlots;
     std::vector<uint64_t> m_pageSamples;
     std::vector<uint8_t> m_record;
     FILE* m_output;
