@@ -2213,7 +2213,6 @@ public:
             return;
         }
         auto& blockInfo = findBlockInfoInBr(depth);
-        auto offset = (int32_t)blockInfo.m_position - (int32_t)m_currentByteCode.size();
         auto dropSize = dropStackValuesBeforeBrIfNeeds(depth);
         if (dropSize.second) {
             generateMoveValuesCodeRegardToDrop(dropSize);
@@ -2229,6 +2228,7 @@ public:
                 info->setPosition(info->nonOptimizedPosition());
             }
         }
+        auto offset = (int32_t)blockInfo.m_position - (int32_t)m_currentByteCode.size();
         if (blockInfo.m_blockType != BlockInfo::Loop) {
             ASSERT(blockInfo.m_blockType == BlockInfo::Block || blockInfo.m_blockType == BlockInfo::IfElse || blockInfo.m_blockType == BlockInfo::TryCatch || blockInfo.m_blockType == BlockInfo::TryTable);
             blockInfo.m_jumpToEndBrInfo.push_back({ BlockInfo::JumpToEndBrInfo::IsJump, m_currentByteCode.size() });
