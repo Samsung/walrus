@@ -19,6 +19,9 @@
 
 #include "Walrus.h"
 #include "runtime/Profiler.h"
+#include "runtime/ExecutionState.h"
+#include "runtime/Function.h"
+#include "runtime/JITExec.h"
 #include "runtime/Memory.h"
 #include "interpreter/ByteCode.h"
 
@@ -32,6 +35,7 @@
 namespace Walrus {
 
 Profiler* Profiler::s_instance = nullptr;
+uint64_t Profiler::s_callSequence = 0;
 
 constexpr char kProfileMagic[4] = { 'W', 'P', 'R', 'F' };
 constexpr uint32_t kProfileFormatVersion = 9;
@@ -63,6 +67,7 @@ static uint32_t environmentFeatures(const char* name)
     } names[] = {
         { "block", 0 },
         { "memory", Profiler::MemoryFeature },
+        { "stack", Profiler::StackFeature },
     };
 
     uint32_t features = 0;
@@ -74,7 +79,7 @@ static uint32_t environmentFeatures(const char* name)
         }
 
         if (i == sizeof(names) / sizeof(names[0])) {
-            fprintf(stderr, "walrus profiler: %s must be a comma separated list of block, memory\n", name);
+            fprintf(stderr, "walrus profiler: %s must be a comma separated list of block, memory, stack\n", name);
             abort();
         }
 
@@ -272,6 +277,41 @@ void Profiler::retireMemory(Memory* memory)
     m_memories.erase(it);
 }
 
+void Profiler::sampleStack(ExecutionState* state)
+{
+    m_currentSequences.clear();
+    m_currentSlots.clear();
+
+    for (; state != nullptr; state = state->parent()) {
+        Function* function = state->currentFunction();
+        if (function == nullptr || function->kind() != Function::DefinedFunctionKind) {
+            continue;
+        }
+
+        uint32_t slot = function->asDefinedFunction()->moduleFunction()->profileSlot();
+        if (slot != NoSlot) {
+            m_currentSequences.push_back(state->profileSequence());
+            m_currentSlots.push_back(slot);
+        }
+    }
+
+    std::reverse(m_currentSequences.begin(), m_currentSequences.end());
+    std::reverse(m_currentSlots.begin(), m_currentSlots.end());
+
+    size_t keepDepth = 0;
+    while (keepDepth < m_currentSequences.size() && keepDepth < m_stackSequences.size()
+           && m_currentSequences[keepDepth] == m_stackSequences[keepDepth]) {
+        keepDepth++;
+    }
+
+    writeVarint(keepDepth);
+    writeVarint(m_currentSlots.size() - keepDepth);
+    for (size_t i = keepDepth; i < m_currentSlots.size(); i++) {
+        writeVarint(m_currentSlots[i]);
+    }
+    m_stackSequences.swap(m_currentSequences);
+}
+
 void Profiler::sampleMemory(Memory* memory)
 {
     size_t start = m_pageSamples.size();
@@ -289,17 +329,21 @@ void Profiler::sampleMemory(Memory* memory)
     m_pageSamples.resize(start);
 }
 
-void Profiler::tickFromJIT()
+void Profiler::tickFromJIT(ExecutionContext* context)
 {
-    instance().tick();
+    instance().tick(&context->state);
 }
 
-void Profiler::tick()
+void Profiler::tick(ExecutionState* state)
 {
     m_budget = m_interval;
 
     writeVarint(m_lastSlot == NoSlot ? 0 : static_cast<uint64_t>(m_lastSlot) + 1);
     m_lastSlot = NoSlot;
+
+    if (hasFeature(StackFeature)) {
+        sampleStack(state);
+    }
 
     if (hasFeature(MemoryFeature)) {
         size_t accessed = 0;
