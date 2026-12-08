@@ -33,11 +33,22 @@
 #if defined(OS_POSIX)
 #include <pthread.h>
 #include <unistd.h>
+#elif defined(OS_WINDOWS)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <process.h>
 #endif
 
 #if defined(ENABLE_GC) && defined(GC_THREADS)
 #include "GCUtil.h"
 #define WALRUS_REGISTER_GC_THREADS
+#endif
+
+// Threads share the GC heap, so a GC that does not support threads cannot run them.
+#if !defined(ENABLE_GC) || defined(WALRUS_REGISTER_GC_THREADS)
+#define WALRUS_SPAWN_THREADS
 #endif
 
 namespace Walrus {
@@ -86,7 +97,7 @@ void WASIThreads::exitProcess(int code)
 
 int32_t WASIThreads::spawn(int32_t startArg)
 {
-#if defined(OS_POSIX)
+#if defined(WALRUS_SPAWN_THREADS)
     std::lock_guard<std::mutex> guard(m_spawnLock);
 
     if (!m_mainInstance || m_nextThreadId > s_maxThreadId) {
@@ -138,11 +149,6 @@ int32_t WASIThreads::spawn(int32_t startArg)
     int32_t threadId = m_nextThreadId;
     ThreadStartData* startData = new ThreadStartData{ this, data.result, startFunction, threadId, startArg };
 
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, s_threadStackSize);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-
 #ifdef WALRUS_REGISTER_GC_THREADS
     // The GC must suspend and scan every thread that executes Wasm.
     if (!s_spawned) {
@@ -152,11 +158,25 @@ int32_t WASIThreads::spawn(int32_t startArg)
     s_spawned = true;
     s_liveThreads++;
 
-    pthread_t thread;
-    int error = pthread_create(&thread, &attr, threadMain, startData);
-    pthread_attr_destroy(&attr);
+#if defined(OS_WINDOWS)
+    // The stack size is only reserved, not committed. Closing the handle detaches the thread.
+    HANDLE thread = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, s_threadStackSize, threadMain, startData, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr));
+    bool started = thread != nullptr;
+    if (started) {
+        CloseHandle(thread);
+    }
+#else
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, s_threadStackSize);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
 
-    if (error != 0) {
+    pthread_t thread;
+    bool started = pthread_create(&thread, &attr, threadMain, startData) == 0;
+    pthread_attr_destroy(&attr);
+#endif
+
+    if (!started) {
         s_liveThreads--;
         delete startData;
         freeThreadInstance(data.result);
@@ -235,7 +255,11 @@ void WASIThreads::freeThreadInstance(Instance* instance)
     m_store->removeInstance(instance, m_ownedExterns);
 }
 
+#if defined(OS_WINDOWS)
+unsigned __stdcall WASIThreads::threadMain(void* data)
+#else
 void* WASIThreads::threadMain(void* data)
+#endif
 {
     ThreadStartData* startData = reinterpret_cast<ThreadStartData*>(data);
 
@@ -273,7 +297,7 @@ void* WASIThreads::threadMain(void* data)
     GC_unregister_my_thread();
 #endif
     s_liveThreads--;
-    return nullptr;
+    return 0;
 }
 
 } // namespace Walrus

@@ -24,6 +24,11 @@
 #if defined(OS_POSIX)
 #define WALRUS_USE_MMAP
 #include <sys/mman.h>
+#elif defined(OS_WINDOWS)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 
 namespace Walrus {
@@ -88,10 +93,37 @@ Memory::Memory(uint64_t initialSizeInByte, uint64_t maximumSizeInByte, bool isSh
         m_buffer = nullptr;
     }
 #else
-    m_buffer = reinterpret_cast<uint8_t*>(calloc(1, initialSizeInByte));
-    m_reservedSizeInByte = initialSizeInByte;
-    if (UNLIKELY(m_buffer == nullptr)) {
-        Trap::throwException("memory allocation failed");
+    if (m_isShared) {
+        if (m_maximumSizeInByte) {
+            // Other threads keep using the buffer address, so a shared memory reserves its address range once and never moves.
+            // If the maximum size cannot be reserved, try half of it, and growing beyond the reservation fails instead.
+            uint64_t reserveSize = std::min<uint64_t>(m_maximumSizeInByte, std::numeric_limits<size_t>::max() / s_memoryPageSize * s_memoryPageSize);
+            while (reserveSize >= initialSizeInByte && reserveSize > 0) {
+                m_buffer = reinterpret_cast<uint8_t*>(VirtualAlloc(nullptr, static_cast<size_t>(reserveSize), MEM_RESERVE, PAGE_NOACCESS));
+                if (m_buffer) {
+                    break;
+                }
+                reserveSize = reserveSize / 2 / s_memoryPageSize * s_memoryPageSize;
+            }
+
+            if (UNLIKELY(m_buffer == nullptr)) {
+                Trap::throwException("memory allocation failed");
+            }
+            m_reservedSizeInByte = reserveSize;
+
+            // Committed pages are zero-filled.
+            if (initialSizeInByte > 0 && UNLIKELY(VirtualAlloc(m_buffer, static_cast<size_t>(initialSizeInByte), MEM_COMMIT, PAGE_READWRITE) == nullptr)) {
+                VirtualFree(m_buffer, 0, MEM_RELEASE);
+                m_buffer = nullptr;
+                Trap::throwException("memory allocation failed");
+            }
+        }
+    } else {
+        m_buffer = reinterpret_cast<uint8_t*>(calloc(1, initialSizeInByte));
+        m_reservedSizeInByte = initialSizeInByte;
+        if (UNLIKELY(m_buffer == nullptr)) {
+            Trap::throwException("memory allocation failed");
+        }
     }
 #endif
 }
@@ -103,6 +135,13 @@ Memory::~Memory()
         munmap(m_buffer, m_reservedSizeInByte);
     }
 #else
+    if (m_isShared) {
+        if (m_buffer) {
+            VirtualFree(m_buffer, 0, MEM_RELEASE);
+        }
+        return;
+    }
+
     ASSERT(!!m_buffer);
     free(m_buffer);
 #endif
@@ -180,15 +219,26 @@ bool Memory::grow(uint64_t growSizeInByte, uint64_t* oldSizeInByte)
             m_reservedSizeInByte = newReservedSizeInByte;
         }
 #else
-        uint8_t* newBuffer = reinterpret_cast<uint8_t*>(calloc(1, newSizeInByte));
-        if (newBuffer == nullptr || newSizeInByte >= std::numeric_limits<size_t>::max()) {
-            return false;
+        if (m_isShared) {
+            if (newSizeInByte > m_reservedSizeInByte) {
+                return false;
+            }
+
+            if (UNLIKELY(VirtualAlloc(m_buffer + m_sizeInByte, static_cast<size_t>(growSizeInByte), MEM_COMMIT, PAGE_READWRITE) == nullptr)) {
+                return false;
+            }
+            m_sizeInByte = newSizeInByte;
+        } else {
+            uint8_t* newBuffer = reinterpret_cast<uint8_t*>(calloc(1, newSizeInByte));
+            if (newBuffer == nullptr || newSizeInByte >= std::numeric_limits<size_t>::max()) {
+                return false;
+            }
+            m_reservedSizeInByte = newSizeInByte;
+            memcpy(newBuffer, m_buffer, m_sizeInByte);
+            free(m_buffer);
+            m_buffer = newBuffer;
+            m_sizeInByte = newSizeInByte;
         }
-        m_reservedSizeInByte = newSizeInByte;
-        memcpy(newBuffer, m_buffer, m_sizeInByte);
-        free(m_buffer);
-        m_buffer = newBuffer;
-        m_sizeInByte = newSizeInByte;
 #endif
 
         TargetBuffer* targetBuffer = m_targetBuffers;

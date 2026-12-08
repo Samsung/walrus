@@ -51,7 +51,11 @@ public:
 private:
     int32_t spawn(int32_t startArg);
     void freeThreadInstance(Instance* instance);
+#if defined(OS_WINDOWS)
+    static unsigned __stdcall threadMain(void* data);
+#else
     static void* threadMain(void* data);
+#endif
 
     Store* m_store;
     Module* m_module;
