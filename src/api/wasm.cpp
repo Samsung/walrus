@@ -226,12 +226,7 @@ struct wasm_tabletype_t : wasm_externtype_t {
     {
     }
 
-    wasm_tabletype_t(const TableType* type)
-        : wasm_externtype_t(WASM_EXTERN_TABLE)
-        , valtype(type->type())
-        , limits{ static_cast<uint32_t>(type->initialSize()), static_cast<uint32_t>(type->maximumSize()) }
-    {
-    }
+    wasm_tabletype_t(const TableType* type);
 
     own wasm_tabletype_t* clone() const
     {
@@ -896,6 +891,13 @@ wasm_globaltype_t::wasm_globaltype_t(const GlobalType* type)
     : wasm_externtype_t(WASM_EXTERN_GLOBAL)
     , valtype(ToSimpleCAPIValueType(type->type()))
     , mut(type->isMutable() ? WASM_VAR : WASM_CONST)
+{
+}
+
+wasm_tabletype_t::wasm_tabletype_t(const TableType* type)
+    : wasm_externtype_t(WASM_EXTERN_TABLE)
+    , valtype(ToSimpleCAPIValueType(type->type()))
+    , limits{ static_cast<uint32_t>(type->initialSize()), static_cast<uint32_t>(type->maximumSize()) }
 {
 }
 
