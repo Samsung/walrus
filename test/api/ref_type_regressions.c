@@ -67,6 +67,45 @@ static void reflected_globaltype_uses_simple_type(wasm_store_t* store)
     wasm_global_delete(global);
 }
 
+static void reflected_tabletype_uses_simple_type(wasm_store_t* store)
+{
+    wasm_module_t* module = module_from_wat(store, "table_composite");
+    wasm_importtype_vec_t imports;
+    wasm_module_imports(module, &imports);
+    check(imports.size == 1, "one concrete table import");
+    const wasm_tabletype_t* declared =
+        wasm_externtype_as_tabletype_const(wasm_importtype_type(imports.data[0]));
+    check(declared != NULL, "reflected concrete table type");
+    check(wasm_valtype_kind(wasm_tabletype_element(declared)) == WASM_ANYREF,
+          "concrete table element type is reflected as anyref");
+    check(wasm_valtype_heapkind(wasm_tabletype_element(declared)) == WASM_HEAP_STRUCT,
+          "reflected table element type has a simple heap kind");
+    wasm_tabletype_t* copied = wasm_tabletype_copy(declared);
+    wasm_importtype_vec_delete(&imports);
+    wasm_module_delete(module);
+    check(wasm_test_store_object_count(store) == 0, "source module is collected");
+
+    wasm_table_t* table = wasm_table_new(store, copied, NULL);
+    check(table != NULL, "copied simple table type remains valid");
+    wasm_tabletype_delete(copied);
+
+    module = module_from_wat(store, "ref_type_regressions");
+    wasm_instance_t* instance = new_instance(store, module);
+    wasm_extern_vec_t exports = instance_exports(instance);
+    wasm_val_vec_t empty = WASM_EMPTY_VEC;
+    wasm_val_t value = WASM_INIT_VAL;
+    wasm_val_vec_t values = { 1, &value };
+    wasm_trap_t* trap = wasm_func_call(wasm_extern_as_func(exports.data[2]), &empty, &values);
+    check(trap == NULL && value.of.ref != NULL, "make concrete struct reference");
+    check(wasm_table_set(table, 0, value.of.ref), "store concrete struct reference");
+    check(wasm_table_grow(table, 1, value.of.ref), "grow table with concrete struct reference");
+    wasm_val_delete(&value);
+    wasm_table_delete(table);
+    wasm_extern_vec_delete(&exports);
+    wasm_instance_delete(instance);
+    wasm_module_delete(module);
+}
+
 static void defined_funcref_roundtrip(wasm_store_t* store)
 {
     wasm_module_t* module = module_from_wat(store, "ref_type_regressions");
@@ -207,6 +246,8 @@ int main(int argc, char** argv)
     wasm_store_t* store = wasm_store_new(engine);
     if (strcmp(argv[1], "globaltype-simplification") == 0) {
         reflected_globaltype_uses_simple_type(store);
+    } else if (strcmp(argv[1], "tabletype-simplification") == 0) {
+        reflected_tabletype_uses_simple_type(store);
     } else if (strcmp(argv[1], "defined-funcref-roundtrip") == 0) {
         defined_funcref_roundtrip(store);
     } else if (strcmp(argv[1], "reflected-host-signature") == 0) {
