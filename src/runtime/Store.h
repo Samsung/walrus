@@ -46,6 +46,7 @@ class WasiStoreData;
 struct Waiter {
     struct WaiterItem {
         bool m_notified = false;
+        std::condition_variable m_condition;
     };
 
     Waiter(void* addr)
@@ -55,7 +56,6 @@ struct Waiter {
 
     void* m_address;
     std::mutex m_mutex;
-    std::condition_variable m_condition;
     std::vector<WaiterItem*> m_waiterItemList;
 };
 

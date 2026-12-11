@@ -339,9 +339,9 @@ public:
 
         auto isNotified = [&item] { return item.m_notified; };
         if (timeOut < 0) {
-            waiter->m_condition.wait(lock, isNotified);
+            item.m_condition.wait(lock, isNotified);
         } else {
-            waiter->m_condition.wait_for(lock, std::chrono::nanoseconds(timeOut), isNotified);
+            item.m_condition.wait_for(lock, std::chrono::nanoseconds(timeOut), isNotified);
         }
 
         if (item.m_notified) {
@@ -385,12 +385,10 @@ public:
 
         for (uint32_t i = 0; i < realCount; i++) {
             list[i]->m_notified = true;
+            list[i]->m_condition.notify_one();
         }
         list.erase(list.begin(), list.begin() + realCount);
 
-        if (realCount) {
-            waiter->m_condition.notify_all();
-        }
         *out = realCount;
     }
 
