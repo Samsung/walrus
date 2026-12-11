@@ -17,7 +17,7 @@
 /* Only included by jit-backend.cc */
 
 struct MemAddress {
-    enum Options : uint32_t {
+    enum Options : uint16_t {
         LoadInteger = 1 << 0,
         LoadFloat = 1 << 1,
         Load32 = 1 << 2,
@@ -31,21 +31,22 @@ struct MemAddress {
         // Limits the resulting addressing mode to a base register with no offset.
         AbsoluteAddress = 1 << 6,
         NoOffset = 1 << 7,
-        Memory64 = 1 << 8,
     };
 
-    MemAddress(uint32_t options, uint8_t baseReg, uint8_t offsetReg, uint8_t sourceReg)
+    MemAddress(uint16_t options, uint16_t info, uint8_t baseReg, uint8_t offsetReg, uint8_t sourceReg)
         : options(options)
+        , info(info)
         , baseReg(baseReg)
         , offsetReg(offsetReg)
         , sourceReg(sourceReg)
     {
     }
 
-    void check(sljit_compiler* compiler, Operand* params, uint64_t offset64, sljit_u32 size, sljit_u16 memIndex);
+    void check(sljit_compiler* compiler, Operand* params, uint64_t offset64, sljit_u32 size, sljit_u32 memIndex);
     void load(sljit_compiler* compiler);
 
-    uint32_t options;
+    uint16_t options;
+    uint16_t info;
     uint8_t baseReg;
     // Also used by 64 bit moves on 32 bit systems
     uint8_t offsetReg;
@@ -77,13 +78,14 @@ static sljit_sw offsetOfSize(sljit_u32 size)
     }
 }
 
-void MemAddress::check(sljit_compiler* compiler, Operand* offsetOperand, uint64_t offset64, sljit_u32 size, sljit_u16 memIndex)
+void MemAddress::check(sljit_compiler* compiler, Operand* offsetOperand, uint64_t offset64, sljit_u32 size, sljit_u32 memIndex)
 {
     CompileContext* context = CompileContext::get(compiler);
 
     ASSERT(!(options & LoadInteger) || baseReg != sourceReg);
     ASSERT(!(options & LoadInteger) || offsetReg != sourceReg);
     ASSERT(!(options & CheckNaturalAlignment) || size != 1);
+    ASSERT((info & Instruction::kMultiMemory) || memIndex == 0);
 
     MemoryType* memoryType = context->module->memoryType(memIndex);
     uint64_t initialMemorySize = memoryType->initialSize() * Memory::s_memoryPageSize;
@@ -104,7 +106,7 @@ void MemAddress::check(sljit_compiler* compiler, Operand* offsetOperand, uint64_
 #if (defined SLJIT_64BIT_ARCHITECTURE && SLJIT_64BIT_ARCHITECTURE)
     JITArg offsetArg(offsetOperand);
 
-    if ((options & MemAddress::Memory64) && SLJIT_IS_IMM(offsetArg.arg) && (~static_cast<uint64_t>(0) - offset64) < static_cast<uint64_t>(offsetArg.argw)) {
+    if ((info & Instruction::kMemory64) && SLJIT_IS_IMM(offsetArg.arg) && (~static_cast<uint64_t>(0) - offset64) < static_cast<uint64_t>(offsetArg.argw)) {
         // This memory load is never successful.
         context->appendTrapJump(ExecutionContext::OutOfBoundsMemAccessError, sljit_emit_jump(compiler, SLJIT_JUMP));
         memArg.arg = 0;
@@ -113,7 +115,7 @@ void MemAddress::check(sljit_compiler* compiler, Operand* offsetOperand, uint64_
 #else /* !SLJIT_64BIT_ARCHITECTURE */
     JITArg offsetArg;
 
-    if (options & MemAddress::Memory64) {
+    if (info & Instruction::kMemory64) {
         if (offset64 >= (static_cast<uint64_t>(1) << 32)) {
             // This memory load is never successful.
             context->appendTrapJump(ExecutionContext::OutOfBoundsMemAccessError, sljit_emit_jump(compiler, SLJIT_JUMP));
@@ -215,7 +217,7 @@ void MemAddress::check(sljit_compiler* compiler, Operand* offsetOperand, uint64_
 
     ASSERT(baseReg != 0 && offsetReg != 0);
 #if (defined SLJIT_64BIT_ARCHITECTURE && SLJIT_64BIT_ARCHITECTURE)
-    sljit_emit_op1(compiler, (options & MemAddress::Memory64) ? SLJIT_MOV : SLJIT_MOV_U32, offsetReg, 0, offsetArg.arg, offsetArg.argw);
+    sljit_emit_op1(compiler, (info & Instruction::kMemory64) ? SLJIT_MOV : SLJIT_MOV_U32, offsetReg, 0, offsetArg.arg, offsetArg.argw);
 #else /* !SLJIT_64BIT_ARCHITECTURE */
     sljit_emit_op1(compiler, SLJIT_MOV_U32, offsetReg, 0, offsetArg.arg, offsetArg.argw);
 #endif /* SLJIT_64BIT_ARCHITECTURE */
@@ -233,7 +235,7 @@ void MemAddress::check(sljit_compiler* compiler, Operand* offsetOperand, uint64_
 
     if (offset > 0) {
 #if (defined SLJIT_64BIT_ARCHITECTURE && SLJIT_64BIT_ARCHITECTURE)
-        if (!(options & MemAddress::Memory64)) {
+        if (!(info & Instruction::kMemory64)) {
             sljit_emit_op2(compiler, SLJIT_ADD, offsetReg, 0, offsetReg, 0, SLJIT_IMM, static_cast<sljit_sw>(offset));
         } else {
 #endif /* SLJIT_64BIT_ARCHITECTURE */
@@ -355,8 +357,6 @@ static void emitAtomicLoadStore64(sljit_compiler* compiler, Instruction* instr)
             }
         }
     } else {
-        options |= MemAddress::Memory64;
-
         if (instr->opcode() == ByteCode::I64AtomicLoadM64Opcode || instr->opcode() == ByteCode::I64AtomicLoadMemIdxM64Opcode) {
             if (instr->info() & Instruction::kMultiMemory) {
                 MemoryLoadMemIdxM64* loadMemIdxM64Operation = reinterpret_cast<MemoryLoadMemIdxM64*>(instr->byteCode());
@@ -379,7 +379,7 @@ static void emitAtomicLoadStore64(sljit_compiler* compiler, Instruction* instr)
         }
     }
 
-    MemAddress addr(options, instr->requiredReg(0), instr->requiredReg(1), 0);
+    MemAddress addr(options, instr->info(), instr->requiredReg(0), instr->requiredReg(1), 0);
     addr.check(compiler, operands, offset, size, memIndex);
 
     if (addr.memArg.arg == 0) {
@@ -705,12 +705,8 @@ static void emitLoad(sljit_compiler* compiler, Instruction* instr)
         break;
     }
 
-    if (instr->info() & Instruction::kMemory64) {
-        options |= MemAddress::Memory64;
-    }
-
     if (!(options & MemAddress::NoOffset)) {
-        if (!(options & MemAddress::Memory64)) {
+        if (!(instr->info() & Instruction::kMemory64)) {
             if (instr->info() & Instruction::kMultiMemory) {
                 ByteCodeOffset2ValueMemIdx* loadMemIdxOperation = reinterpret_cast<ByteCodeOffset2ValueMemIdx*>(instr->byteCode());
                 offset = loadMemIdxOperation->uintValue();
@@ -735,7 +731,7 @@ static void emitLoad(sljit_compiler* compiler, Instruction* instr)
 #endif /* HAS_SIMD */
 
     Operand* operands = instr->operands();
-    MemAddress addr(options, instr->requiredReg(start + 0), instr->requiredReg(start + 1), 0);
+    MemAddress addr(options, instr->info(), instr->requiredReg(start + 0), instr->requiredReg(start + 1), 0);
 
     addr.check(compiler, operands, offset, size, memIndex);
 
@@ -908,8 +904,6 @@ static void emitLoadLaneSIMD(sljit_compiler* compiler, Instruction* instr)
             laneIndex = loadOperation->index();
         }
     } else {
-        options |= MemAddress::Memory64;
-
         if (instr->info() & Instruction::kMultiMemory) {
             SIMDMemoryLoadMemIdxM64* loadMemIdxM64Operation = reinterpret_cast<SIMDMemoryLoadMemIdxM64*>(instr->byteCode());
             offset = loadMemIdxM64Operation->offset();
@@ -934,7 +928,7 @@ static void emitLoadLaneSIMD(sljit_compiler* compiler, Instruction* instr)
         sljit_emit_simd_mov(compiler, SLJIT_SIMD_LOAD | simdType, dstReg, initValue.arg, 0);
     }
 
-    MemAddress addr(options, instr->requiredReg(1), instr->requiredReg(2), 0);
+    MemAddress addr(options, instr->info(), instr->requiredReg(1), instr->requiredReg(2), 0);
     addr.check(compiler, operands, offset, size, memIndex);
 
     if (addr.memArg.arg == 0) {
@@ -1123,12 +1117,8 @@ static void emitStore(sljit_compiler* compiler, Instruction* instr)
 #endif /* HAS_SIMD */
     }
 
-    if (instr->info() & Instruction::kMemory64) {
-        options |= MemAddress::Memory64;
-    }
-
     if (!(options & MemAddress::NoOffset)) {
-        if (!(options & MemAddress::Memory64)) {
+        if (!(instr->info() & Instruction::kMemory64)) {
 #ifdef HAS_SIMD
             if (opcode != 0 || size == 16) {
 #endif /* HAS_SIMD */
@@ -1189,7 +1179,7 @@ static void emitStore(sljit_compiler* compiler, Instruction* instr)
 #endif /* HAS_SIMD */
 
     Operand* operands = instr->operands();
-    MemAddress addr(options, instr->requiredReg(start), instr->requiredReg(start + 1), instr->requiredReg(start == 0 ? 2 : 0));
+    MemAddress addr(options, instr->info(), instr->requiredReg(start), instr->requiredReg(start + 1), instr->requiredReg(start == 0 ? 2 : 0));
 #if (defined SLJIT_32BIT_ARCHITECTURE && SLJIT_32BIT_ARCHITECTURE)
     JITArgPair valueArgPair;
 #endif /* SLJIT_32BIT_ARCHITECTURE */
@@ -1390,8 +1380,6 @@ static void emitAtomicRmw64(sljit_compiler* compiler, Instruction* instr)
             offset = reinterpret_cast<AtomicRmw*>(instr->byteCode())->offset();
         }
     } else {
-        options |= MemAddress::Memory64;
-
         if (instr->info() & Instruction::kMultiMemory) {
             AtomicRmwMemIdxM64* rmwMemIdxM64Operation = reinterpret_cast<AtomicRmwMemIdxM64*>(instr->byteCode());
             offset = rmwMemIdxM64Operation->offset();
@@ -1401,7 +1389,7 @@ static void emitAtomicRmw64(sljit_compiler* compiler, Instruction* instr)
         }
     }
 
-    MemAddress addr(options, instr->requiredReg(0), instr->requiredReg(1), 0);
+    MemAddress addr(options, instr->info(), instr->requiredReg(0), instr->requiredReg(1), 0);
     addr.check(compiler, operands, offset, size, memIndex);
 
     if (addr.memArg.arg == 0) {
@@ -1509,8 +1497,6 @@ static void emitAtomicRmwCmpxchg64(sljit_compiler* compiler, Instruction* instr)
             offset = reinterpret_cast<AtomicRmwCmpxchg*>(instr->byteCode())->offset();
         }
     } else {
-        options |= MemAddress::Memory64;
-
         if (instr->info() & Instruction::kMultiMemory) {
             AtomicRmwCmpxchgMemIdxM64* rmwCmpxchgMemIdxM64Operation = reinterpret_cast<AtomicRmwCmpxchgMemIdxM64*>(instr->byteCode());
             offset = rmwCmpxchgMemIdxM64Operation->offset();
@@ -1520,7 +1506,7 @@ static void emitAtomicRmwCmpxchg64(sljit_compiler* compiler, Instruction* instr)
         }
     }
 
-    MemAddress addr(options, instr->requiredReg(0), instr->requiredReg(1), instr->requiredReg(2));
+    MemAddress addr(options, instr->info(), instr->requiredReg(0), instr->requiredReg(1), instr->requiredReg(2));
     addr.check(compiler, operands, offset, size, memIndex);
 
     if (addr.memArg.arg == 0) {
@@ -2064,12 +2050,8 @@ static void emitAtomic(sljit_compiler* compiler, Instruction* instr)
         break;
     }
 
-    if (instr->info() & Instruction::kMemory64) {
-        options |= MemAddress::Memory64;
-    }
-
     Operand* operands = instr->operands();
-    MemAddress addr(options, instr->requiredReg(0), instr->requiredReg(1), instr->requiredReg(2));
+    MemAddress addr(options, instr->info(), instr->requiredReg(0), instr->requiredReg(1), instr->requiredReg(2));
 
 #if (defined SLJIT_32BIT_ARCHITECTURE && SLJIT_32BIT_ARCHITECTURE)
     JITArgPair valueArgPair;
@@ -2098,7 +2080,7 @@ static void emitAtomic(sljit_compiler* compiler, Instruction* instr)
 #endif /* SLJIT_32BIT_ARCHITECTURE */
 
     if (operation != OP_CMPXCHG) {
-        if (!(options & MemAddress::Memory64)) {
+        if (!(instr->info() & Instruction::kMemory64)) {
             if (instr->info() & Instruction::kMultiMemory) {
                 AtomicRmwMemIdx* atomicRmwMemIdxOperation = reinterpret_cast<AtomicRmwMemIdx*>(instr->byteCode());
                 memIndex = atomicRmwMemIdxOperation->memIndex();
@@ -2238,7 +2220,7 @@ static void emitAtomic(sljit_compiler* compiler, Instruction* instr)
         return;
     }
 
-    if (!(options & MemAddress::Memory64)) {
+    if (!(instr->info() & Instruction::kMemory64)) {
         if (instr->info() & Instruction::kMultiMemory) {
             AtomicRmwCmpxchgMemIdx* atomicRmwCmpxchgMemIdxOperation = reinterpret_cast<AtomicRmwCmpxchgMemIdx*>(instr->byteCode());
             memIndex = atomicRmwCmpxchgMemIdxOperation->memIndex();
@@ -2553,8 +2535,6 @@ static void emitAtomicWait(sljit_compiler* compiler, Instruction* instr)
             offset = reinterpret_cast<ByteCodeOffset4Value*>(instr->byteCode())->offset();
         }
     } else {
-        options |= MemAddress::Memory64;
-
         if (instr->info() & Instruction::kMultiMemory) {
             ByteCodeOffset4Value64MemIdx* atomicWaitMemIdxM64Operation = reinterpret_cast<ByteCodeOffset4Value64MemIdx*>(instr->byteCode());
             offset = atomicWaitMemIdxM64Operation->offset();
@@ -2565,7 +2545,7 @@ static void emitAtomicWait(sljit_compiler* compiler, Instruction* instr)
     }
 
     Operand* operands = instr->operands();
-    MemAddress addr(options, instr->requiredReg(0), instr->requiredReg(1), 0);
+    MemAddress addr(options, instr->info(), instr->requiredReg(0), instr->requiredReg(1), 0);
     addr.check(compiler, operands, offset, size, memIndex);
 
     if (addr.memArg.arg == 0) {
@@ -2648,8 +2628,6 @@ static void emitAtomicNotify(sljit_compiler* compiler, Instruction* instr)
             offset = reinterpret_cast<MemoryAtomicNotify*>(instr->byteCode())->offset();
         }
     } else {
-        options |= MemAddress::Memory64;
-
         if (instr->opcode() == ByteCode::MemoryAtomicNotifyMemIdxM64Opcode) {
             MemoryAtomicNotifyMemIdxM64* atomicNotifyMemIdxM64Operation = reinterpret_cast<MemoryAtomicNotifyMemIdxM64*>(instr->byteCode());
             offset = atomicNotifyMemIdxM64Operation->offset();
@@ -2660,7 +2638,7 @@ static void emitAtomicNotify(sljit_compiler* compiler, Instruction* instr)
     }
 
     Operand* operands = instr->operands();
-    MemAddress addr(options, instr->requiredReg(0), instr->requiredReg(1), 0);
+    MemAddress addr(options, instr->info(), instr->requiredReg(0), instr->requiredReg(1), 0);
     addr.check(compiler, operands, offset, 4, memIndex);
 
     if (addr.memArg.arg == 0) {
