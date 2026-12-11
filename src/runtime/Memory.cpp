@@ -398,20 +398,6 @@ void Memory::checkAtomicAccessM64(ExecutionState& state, uint64_t offset, uint64
 }
 
 #if defined(WALRUS_PROFILER)
-bool Memory::hasLastAccess() const
-{
-    if (m_lastRead != SIZE_MAX || m_lastWrite != SIZE_MAX) {
-        return true;
-    }
-
-    for (TargetBuffer* buffer = m_targetBuffers; buffer != nullptr; buffer = buffer->next) {
-        if (buffer->lastRead != SIZE_MAX || buffer->lastWrite != SIZE_MAX) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static void takeLastAccess(size_t& address, bool isWrite, std::vector<uint64_t>& pages, uint32_t pageShift)
 {
     if (address != SIZE_MAX) {

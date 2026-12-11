@@ -82,7 +82,8 @@ private:
     static Profiler& create();
     NEVER_INLINE void tick(ExecutionState* state);
     void sampleStack(ExecutionState* state);
-    void sampleMemory(Memory* memory);
+    void sampleMemory();
+    void resetBudget();
     void writeVarint(uint64_t value);
     void writeRecord(uint8_t tag);
 
@@ -91,6 +92,8 @@ private:
 
     intptr_t m_budget;
     intptr_t m_interval;
+    intptr_t m_memoryDelay;
+    uint64_t m_random;
     uint32_t m_lastSlot;
     uint32_t m_pageShift;
     uint32_t m_features;
@@ -105,7 +108,7 @@ private:
     std::vector<uint64_t> m_stackSequences;
     std::vector<uint64_t> m_currentSequences;
     std::vector<uint32_t> m_currentSlots;
-    std::vector<uint64_t> m_pageSamples;
+    std::vector<uint64_t> m_memorySample;
     std::vector<uint8_t> m_record;
     FILE* m_output;
 };

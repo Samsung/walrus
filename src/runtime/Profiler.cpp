@@ -139,6 +139,8 @@ Profiler& Profiler::create()
 Profiler::Profiler()
     : m_budget(0)
     , m_interval(0)
+    , m_memoryDelay(0)
+    , m_random(0x9E3779B97F4A7C15ull)
     , m_lastSlot(NoSlot)
     , m_pageShift(environmentValue("WALRUS_PROFILE_PAGE_SHIFT", 12))
     , m_features(environmentFeatures("WALRUS_PROFILE_FEATURES"))
@@ -179,6 +181,8 @@ Profiler::Profiler()
     writeVarint(m_pageShift);
     writeVarint(m_features);
     writeRecord(kProfileHeaderRecord);
+
+    resetBudget();
 }
 
 void Profiler::instrument(ModuleFunction* function, uint32_t functionIndex, Vector<uint8_t, std::allocator<uint8_t>>& byteCode,
@@ -312,21 +316,41 @@ void Profiler::sampleStack(ExecutionState* state)
     m_stackSequences.swap(m_currentSequences);
 }
 
-void Profiler::sampleMemory(Memory* memory)
+void Profiler::sampleMemory()
 {
-    size_t start = m_pageSamples.size();
-    memory->takeLastAccesses(m_pageSamples, m_pageShift);
+    m_memorySample.clear();
+    m_memorySample.push_back(0);
 
-    if (m_pageSamples.size() == start) {
+    for (Memory* memory : m_memories) {
+        size_t start = m_memorySample.size();
+        m_memorySample.push_back(memory->profileId());
+        m_memorySample.push_back(0);
+        memory->takeLastAccesses(m_memorySample, m_pageShift);
+
+        size_t count = m_memorySample.size() - start - 2;
+        if (count == 0) {
+            m_memorySample.resize(start);
+        } else {
+            m_memorySample[start + 1] = count;
+            m_memorySample[0]++;
+        }
+    }
+}
+
+void Profiler::resetBudget()
+{
+    if (!hasFeature(MemoryFeature) || m_interval < 2) {
+        m_budget = m_interval;
         return;
     }
 
-    writeVarint(memory->profileId());
-    writeVarint(m_pageSamples.size() - start);
-    for (size_t i = start; i < m_pageSamples.size(); i++) {
-        writeVarint(m_pageSamples[i]);
-    }
-    m_pageSamples.resize(start);
+    m_random ^= m_random << 13;
+    m_random ^= m_random >> 7;
+    m_random ^= m_random << 17;
+
+    intptr_t delay = 1 + static_cast<intptr_t>(m_random % static_cast<uint64_t>(m_interval - 1));
+    m_budget = delay;
+    m_memoryDelay = m_interval - delay;
 }
 
 void Profiler::tickFromJIT(ExecutionContext* context)
@@ -336,7 +360,14 @@ void Profiler::tickFromJIT(ExecutionContext* context)
 
 void Profiler::tick(ExecutionState* state)
 {
-    m_budget = m_interval;
+    if (m_memoryDelay > 0) {
+        sampleMemory();
+        m_budget = m_memoryDelay;
+        m_memoryDelay = 0;
+        return;
+    }
+
+    resetBudget();
 
     writeVarint(m_lastSlot == NoSlot ? 0 : static_cast<uint64_t>(m_lastSlot) + 1);
     m_lastSlot = NoSlot;
@@ -346,19 +377,13 @@ void Profiler::tick(ExecutionState* state)
     }
 
     if (hasFeature(MemoryFeature)) {
-        size_t accessed = 0;
-        for (Memory* memory : m_memories) {
-            if (memory->hasLastAccess()) {
-                accessed++;
-            }
+        if (m_memorySample.empty()) {
+            sampleMemory();
         }
-
-        writeVarint(accessed);
-        for (Memory* memory : m_memories) {
-            if (memory->hasLastAccess()) {
-                sampleMemory(memory);
-            }
+        for (uint64_t value : m_memorySample) {
+            writeVarint(value);
         }
+        m_memorySample.clear();
     }
 
     if (++m_sampleCount == kProfileSamplesPerRecord) {

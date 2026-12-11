@@ -128,7 +128,6 @@ public:
         return m_profileId;
     }
 
-    bool hasLastAccess() const;
     void takeLastAccesses(std::vector<uint64_t>& pages, uint32_t pageShift);
 #endif
 
