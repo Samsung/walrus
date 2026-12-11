@@ -165,6 +165,7 @@ void Store::appendModule(Module* module)
 
 void Store::appendInstance(Instance* instance)
 {
+    std::lock_guard<std::mutex> guard(m_objectListLock);
     instance->setOwnerStore(this);
     instance->m_storeIndex = m_instances.size();
     m_instances.push_back(instance);
@@ -173,6 +174,7 @@ void Store::appendInstance(Instance* instance)
 
 void Store::appendExtern(Extern* ext)
 {
+    std::lock_guard<std::mutex> guard(m_objectListLock);
     ext->setOwnerStore(this);
     ext->m_storeIndex = m_externs.size();
     m_externs.push_back(ext);
@@ -740,6 +742,26 @@ static void removeStoreObject(Vector<T*>& objects, T* object)
     // Vector::pop_back() reallocates and copies; shrinking this pointer vector
     // through resizeWithUninitializedValues keeps the remaining entries in place.
     objects.resizeWithUninitializedValues(objects.size() - 1);
+}
+
+void Store::removeInstance(Instance* instance, const std::vector<Extern*>& ownedExterns)
+{
+    std::lock_guard<std::mutex> guard(m_objectListLock);
+
+    // Shift instead of swapping with the last one, since getLastInstance() relies on the order.
+    for (size_t i = instance->m_storeIndex + 1; i < m_instances.size(); i++) {
+        m_instances[i - 1] = m_instances[i];
+        m_instances[i - 1]->m_storeIndex = i - 1;
+    }
+    m_instances.resizeWithUninitializedValues(m_instances.size() - 1);
+
+    // The instance reads its memories while being freed, so free it before the externs.
+    Instance::freeInstance(instance);
+
+    for (Extern* ext : ownedExterns) {
+        removeStoreObject(m_externs, ext);
+        delete ext;
+    }
 }
 
 void Store::freeObjects(std::vector<StoreObject*>& dead)

@@ -35,6 +35,7 @@
 #ifdef ENABLE_WASI
 #include "wasi/WASI.h"
 #include "wasi/WASI02.h"
+#include "wasi/WASIThreads.h"
 #endif
 
 struct spectestseps : std::numpunct<char> {
@@ -188,6 +189,15 @@ static Trap::TrapResult executeModule(Store* store, Module* module,
         )
     */
     bool hasWasiImport = false;
+#ifdef ENABLE_WASI
+    WASIThreads* wasiThreads = nullptr;
+    for (size_t i = 0; i < importTypes.size(); i++) {
+        if (importTypes[i]->moduleName() == "wasi" && importTypes[i]->fieldName() == "thread-spawn") {
+            wasiThreads = new WASIThreads(store, module);
+            break;
+        }
+    }
+#endif
 
     for (size_t i = 0; i < importTypes.size(); i++) {
         auto import = importTypes[i];
@@ -304,6 +314,15 @@ static Trap::TrapResult executeModule(Store* store, Module* module,
                 }
                 hasWasiImport = true;
             }
+        } else if (wasiThreads && import->moduleName() == "wasi" && import->fieldName() == "thread-spawn") {
+            if (wasiThreads->spawnFunction()->functionType()->equals(import->functionType())) {
+                importValues.push_back(wasiThreads->spawnFunction());
+            }
+            hasWasiImport = true;
+        } else if (wasiThreads && import->moduleName() == "env" && import->importType() == ImportType::Memory && import->memoryType()->isShared()) {
+            const MemoryType* type = import->memoryType();
+            importValues.push_back(Memory::createMemory(store, type->initialSize() * Memory::s_memoryPageSize,
+                                                        type->maximumSize() * Memory::s_memoryPageSize, true, type->is64()));
 #endif
         } else if (registeredInstanceMap) {
             auto iter = registeredInstanceMap->find(import->moduleName());
@@ -343,13 +362,25 @@ static Trap::TrapResult executeModule(Store* store, Module* module,
         Module* module;
         ExternVector& importValues;
         bool hasWasiImport;
-    } data = { module, importValues, hasWasiImport };
+#ifdef ENABLE_WASI
+        WASIThreads* wasiThreads;
+#endif
+    } data = { module, importValues, hasWasiImport
+#ifdef ENABLE_WASI
+               ,
+               wasiThreads
+#endif
+    };
     Walrus::Trap trap;
     return trap.run([](ExecutionState& state, void* d) {
         RunData* data = reinterpret_cast<RunData*>(d);
         Instance* instance = data->module->instantiate(state, data->importValues);
 
 #ifdef ENABLE_WASI
+        if (data->wasiThreads) {
+            data->wasiThreads->setMainInstance(instance, data->importValues);
+        }
+
         if (data->hasWasiImport) {
             for (auto&& exp : data->module->exports()) {
                 if (exp->exportType() == ExportType::Function) {
@@ -1538,6 +1569,10 @@ int main(int argc, const char* argv[])
     }
 
 #ifdef ENABLE_WASI
+    if (WASIThreads::liveThreadCount()) {
+        WASIThreads::exitProcess(result);
+    }
+
     uvwasi_destroy(&uvwasi);
     // Wasi 0.2
     destroyWasi02Data(store->wasiData());
