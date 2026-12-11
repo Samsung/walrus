@@ -218,7 +218,7 @@ public:
     ~ModuleFunction();
 
     bool hasTryCatch() const { return m_hasTryCatch; }
-    uint16_t requiredStackSize() const { return m_requiredStackSize; }
+    uint32_t requiredStackSize() const { return m_requiredStackSize; }
     FunctionType* functionType() const { return m_functionType; }
 
     const uint8_t* byteCode() const { return m_byteCode.data(); }
@@ -258,7 +258,7 @@ public:
 
 private:
     bool m_hasTryCatch;
-    uint16_t m_requiredStackSize;
+    uint32_t m_requiredStackSize;
     FunctionType* m_functionType;
     ValueTypeVector m_local;
     VectorWithFixedSize<uint8_t, std::allocator<uint8_t>> m_byteCode;
