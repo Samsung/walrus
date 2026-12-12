@@ -1018,6 +1018,11 @@ public:
         if (index < m_recursiveTypeEnd && index > m_recursiveTypeStart) {
             Walrus::TypeStore::ConnectTypes(m_result.m_compositeTypes, index);
         }
+
+        if (computeFunctionParameterOrResultOffsetCount(functionType->param()) > std::numeric_limits<uint16_t>::max()
+            || computeFunctionParameterOrResultOffsetCount(functionType->result()) > std::numeric_limits<uint16_t>::max()) {
+            m_walrusParseError = std::string("Engine limit reached: too many function params or results.");
+        }
     }
 
     virtual bool OnStructType(Index index,
@@ -1568,9 +1573,9 @@ public:
         m_pendingConditionHint = likely ? ConditionHint::LikelyTrue : ConditionHint::LikelyFalse;
     }
 
-    uint16_t computeFunctionParameterOrResultOffsetCount(const Walrus::TypeVector& types)
+    uint32_t computeFunctionParameterOrResultOffsetCount(const Walrus::TypeVector& types)
     {
-        uint16_t result = 0;
+        uint32_t result = 0;
         for (auto t : types.types()) {
             result += valueFunctionCopyCount(t);
         }
