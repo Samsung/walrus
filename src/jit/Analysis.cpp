@@ -445,8 +445,6 @@ void JITCompiler::buildVariables(uint32_t requiredStackSize)
         label->m_dependencyStart = dependencySize;
         dependencySize += requiredStackSize;
 
-        ASSERT((label->info() & (Label::kHasTryInfo | Label::kHasCatchInfo)) != (Label::kHasTryInfo | Label::kHasCatchInfo));
-
         if (label->info() & Label::kHasCatchInfo) {
             ASSERT(tryBlocks()[currentTryBlock].catchBlocks[0].u.handler == label);
 
@@ -524,6 +522,16 @@ void JITCompiler::buildVariables(uint32_t requiredStackSize)
                 dependencyCtx.maxDistance[label->m_dependencyStart / requiredStackSize] = label->id();
             }
 
+            if (label->info() & Label::kHasCatchInfo) {
+                ASSERT(activeTryBlocks.back() == label->m_handlerOfTryBlock);
+                activeTryBlocks.pop_back();
+            }
+
+            for (size_t i = 0; i < requiredStackSize; ++i) {
+                dependencyCtx.currentDependencies[i] = VARIABLE_SET_PTR(label);
+                dependencyCtx.currentOptions[i] = 0;
+            }
+
             if (label->info() & Label::kHasTryInfo) {
                 ASSERT(tryBlocks()[nextTryBlock].start == label);
 
@@ -548,15 +556,6 @@ void JITCompiler::buildVariables(uint32_t requiredStackSize)
                     nextTryBlock++;
                 } while (nextTryBlock < tryBlocks().size()
                          && tryBlocks()[nextTryBlock].start == label);
-            }
-
-            if (label->info() & Label::kHasCatchInfo) {
-                activeTryBlocks.pop_back();
-            }
-
-            for (size_t i = 0; i < requiredStackSize; ++i) {
-                dependencyCtx.currentDependencies[i] = VARIABLE_SET_PTR(label);
-                dependencyCtx.currentOptions[i] = 0;
             }
 
             fallThrough = label;
