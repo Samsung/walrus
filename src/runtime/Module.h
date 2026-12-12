@@ -256,6 +256,14 @@ public:
     }
 #endif
 
+#if defined(WALRUS_PROFILER)
+    uint32_t profileSlot() const
+    {
+        return m_profileSlot;
+    }
+    void setProfileSlot(uint32_t slot) { m_profileSlot = slot; }
+#endif
+
 private:
     bool m_hasTryCatch;
     uint16_t m_requiredStackSize;
@@ -269,6 +277,9 @@ private:
     Vector<CatchInfo, std::allocator<CatchInfo>> m_catchInfo;
 #if defined(WALRUS_ENABLE_JIT)
     JITFunction* m_jitFunction;
+#endif
+#if defined(WALRUS_PROFILER)
+    uint32_t m_profileSlot;
 #endif
 };
 

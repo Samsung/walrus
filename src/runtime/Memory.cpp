@@ -20,6 +20,9 @@
 #include "runtime/Trap.h"
 #include "runtime/Instance.h"
 #include "runtime/Module.h"
+#if defined(WALRUS_PROFILER)
+#include "runtime/Profiler.h"
+#endif
 
 #if defined(OS_POSIX)
 #define WALRUS_USE_MMAP
@@ -83,10 +86,19 @@ Memory::Memory(uint64_t initialSizeInByte, uint64_t maximumSizeInByte, bool isSh
         Trap::throwException("memory allocation failed");
     }
 #endif
+
+#if defined(WALRUS_PROFILER)
+    m_lastRead = SIZE_MAX;
+    m_lastWrite = SIZE_MAX;
+    m_profileId = Profiler::instance().addMemory(this);
+#endif
 }
 
 Memory::~Memory()
 {
+#if defined(WALRUS_PROFILER)
+    Profiler::instance().retireMemory(this);
+#endif
 #if defined(WALRUS_USE_MMAP)
     if (m_buffer) {
         munmap(m_buffer, m_reservedSizeInByte);
@@ -279,6 +291,9 @@ void Memory::fill(ExecutionState& state, uint64_t start, uint8_t value, uint64_t
 
 void Memory::initMemory(DataSegment* source, size_t dstStart, uint32_t srcStart, uint32_t srcSize)
 {
+#if defined(WALRUS_PROFILER)
+    recordRange(dstStart, srcSize, WriteAccess);
+#endif
     auto data = source->data();
     std::copy(data + srcStart, data + srcStart + srcSize,
 #if defined(WALRUS_BIG_ENDIAN)
@@ -290,6 +305,10 @@ void Memory::initMemory(DataSegment* source, size_t dstStart, uint32_t srcStart,
 
 void Memory::copyMemory(Memory* dstMemory, size_t dstStart, size_t srcStart, size_t size)
 {
+#if defined(WALRUS_PROFILER)
+    recordRange(srcStart, size, ReadAccess);
+    dstMemory->recordRange(dstStart, size, WriteAccess);
+#endif
 #if defined(WALRUS_BIG_ENDIAN)
     auto srcBegin = m_buffer + m_sizeInByte + srcStart - size;
     auto dstBegin = dstMemory->m_buffer + dstMemory->m_sizeInByte + dstStart - size;
@@ -308,6 +327,9 @@ void Memory::copyMemory(Memory* dstMemory, size_t dstStart, size_t srcStart, siz
 
 void Memory::fillMemory(size_t start, uint8_t value, size_t size)
 {
+#if defined(WALRUS_PROFILER)
+    recordRange(start, size, WriteAccess);
+#endif
 #if defined(WALRUS_BIG_ENDIAN)
     std::fill(m_buffer + m_sizeInByte - start - size, m_buffer + m_sizeInByte - start, value);
 #else
@@ -324,6 +346,11 @@ void Memory::TargetBuffer::enque(Memory* memory)
     sizeInByteM3 = sizeInByte > 0 ? sizeInByte - 3 : 0;
     sizeInByteM7 = sizeInByte > 0 ? sizeInByte - 7 : 0;
     sizeInByteM15 = sizeInByte > 0 ? sizeInByte - 15 : 0;
+
+#if defined(WALRUS_PROFILER)
+    lastRead = SIZE_MAX;
+    lastWrite = SIZE_MAX;
+#endif
 
     memory->m_targetBuffers = this;
 }
@@ -369,6 +396,27 @@ void Memory::checkAtomicAccessM64(ExecutionState& state, uint64_t offset, uint64
         Trap::throwException("unaligned atomic");
     }
 }
+
+#if defined(WALRUS_PROFILER)
+static void takeLastAccess(size_t& address, bool isWrite, std::vector<uint64_t>& pages, uint32_t pageShift)
+{
+    if (address != SIZE_MAX) {
+        pages.push_back((static_cast<uint64_t>(address) >> pageShift) << 1 | (isWrite ? 1 : 0));
+        address = SIZE_MAX;
+    }
+}
+
+void Memory::takeLastAccesses(std::vector<uint64_t>& pages, uint32_t pageShift)
+{
+    takeLastAccess(m_lastRead, false, pages, pageShift);
+    takeLastAccess(m_lastWrite, true, pages, pageShift);
+
+    for (TargetBuffer* buffer = m_targetBuffers; buffer != nullptr; buffer = buffer->next) {
+        takeLastAccess(buffer->lastRead, false, pages, pageShift);
+        takeLastAccess(buffer->lastWrite, true, pages, pageShift);
+    }
+}
+#endif
 
 void Memory::throwUnsharedMemoryException(ExecutionState& state) const
 {

@@ -665,6 +665,9 @@ struct CompileContext {
     std::vector<SlowCase*> slowCases;
     std::vector<sljit_jump*> earlyReturns;
     std::vector<TrapJump> trapJumps;
+#if defined(WALRUS_PROFILER)
+    std::vector<sljit_jump*> profileTickCalls;
+#endif
 };
 
 struct VariableList {
