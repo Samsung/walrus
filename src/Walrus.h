@@ -83,6 +83,15 @@
 #endif
 #endif
 
+/* PROFILE */
+#ifndef PROFILE
+#if defined(WALRUS_PROFILER)
+#define PROFILE(code) code
+#else
+#define PROFILE(code)
+#endif
+#endif
+
 /* NO_RETURN */
 #ifndef NO_RETURN
 #if defined(COMPILER_GCC) || defined(COMPILER_CLANG)

@@ -86,9 +86,7 @@ private:
 
         ExecutionState newState(state, function, functionStackBase, requiredStackSize, owned);
         ByteCodeStackOffset* resultOffsets;
-#if defined(WALRUS_PROFILER)
-        newState.m_profileSequence = Profiler::nextCallSequence();
-#endif
+        PROFILE(newState.m_profileSequence = Profiler::nextCallSequence());
 
         while (true) {
 #if defined(WALRUS_ENABLE_JIT)
@@ -129,9 +127,7 @@ private:
             // Support return call.
             function = newState.currentFunction()->asDefinedFunction();
             moduleFunction = function->moduleFunction();
-#if defined(WALRUS_PROFILER)
-            newState.m_profileSequence = Profiler::nextCallSequence();
-#endif
+            PROFILE(newState.m_profileSequence = Profiler::nextCallSequence());
         }
     }
 

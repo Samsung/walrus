@@ -1567,10 +1567,7 @@ public:
         m_value = static_cast<uint32_t>(value);
     }
 #endif
-    BranchHint branchHint() const
-    {
-        return m_branchHint;
-    }
+    BranchHint branchHint() const { return m_branchHint; }
     void setBranchHint(BranchHint hint) { m_branchHint = hint; }
 
 #if !defined(NDEBUG)
@@ -2609,10 +2606,7 @@ public:
         m_defaultOffset = offset;
     }
 #endif
-    static inline size_t offsetOfDefault()
-    {
-        return offsetof(BrTable, m_defaultOffset);
-    }
+    static inline size_t offsetOfDefault() { return offsetof(BrTable, m_defaultOffset); }
 
     uint32_t tableSize() const { return m_tableSize; }
     int32_t* jumpOffsets() const

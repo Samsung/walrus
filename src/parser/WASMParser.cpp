@@ -3627,9 +3627,7 @@ public:
             m_currentFunction->dumpByteCode(m_currentByteCode);
         }
 #endif
-#if defined(WALRUS_PROFILER)
-        Walrus::Profiler::instance().instrument(m_currentFunction, index, m_currentByteCode, m_currentFunction->m_catchInfo);
-#endif
+        PROFILE(Walrus::Profiler::instance().instrument(m_currentFunction, index, m_currentByteCode, m_currentFunction->m_catchInfo));
 #if !defined(NDEBUG)
         if (m_shouldContinueToGenerateByteCode) {
             for (size_t i = 0; i < m_currentFunctionType->result().size() && m_vmStack.size(); i++) {

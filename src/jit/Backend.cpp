@@ -1904,9 +1904,7 @@ void JITCompiler::emitEpilog()
     }
 
     m_context.emitSlowCases(m_compiler);
-#if defined(WALRUS_PROFILER)
-    emitProfileTickStub(m_compiler, m_context.stackTmpStart + m_stackTmpSize);
-#endif
+    PROFILE(emitProfileTickStub(m_compiler, m_context.stackTmpStart + m_stackTmpSize));
     emitCatches(m_compiler, &m_context, m_tryBlockStart);
 
     std::vector<TrapJump>& trapJumps = m_context.trapJumps;

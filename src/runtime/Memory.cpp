@@ -96,9 +96,7 @@ Memory::Memory(uint64_t initialSizeInByte, uint64_t maximumSizeInByte, bool isSh
 
 Memory::~Memory()
 {
-#if defined(WALRUS_PROFILER)
-    Profiler::instance().retireMemory(this);
-#endif
+    PROFILE(Profiler::instance().retireMemory(this));
 #if defined(WALRUS_USE_MMAP)
     if (m_buffer) {
         munmap(m_buffer, m_reservedSizeInByte);
@@ -291,9 +289,7 @@ void Memory::fill(ExecutionState& state, uint64_t start, uint8_t value, uint64_t
 
 void Memory::initMemory(DataSegment* source, size_t dstStart, uint32_t srcStart, uint32_t srcSize)
 {
-#if defined(WALRUS_PROFILER)
-    recordRange(dstStart, srcSize, WriteAccess);
-#endif
+    PROFILE(recordRange(dstStart, srcSize, WriteAccess));
     auto data = source->data();
     std::copy(data + srcStart, data + srcStart + srcSize,
 #if defined(WALRUS_BIG_ENDIAN)
@@ -327,9 +323,7 @@ void Memory::copyMemory(Memory* dstMemory, size_t dstStart, size_t srcStart, siz
 
 void Memory::fillMemory(size_t start, uint8_t value, size_t size)
 {
-#if defined(WALRUS_PROFILER)
-    recordRange(start, size, WriteAccess);
-#endif
+    PROFILE(recordRange(start, size, WriteAccess));
 #if defined(WALRUS_BIG_ENDIAN)
     std::fill(m_buffer + m_sizeInByte - start - size, m_buffer + m_sizeInByte - start, value);
 #else
