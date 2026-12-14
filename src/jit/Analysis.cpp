@@ -532,6 +532,7 @@ void JITCompiler::buildVariables(uint32_t requiredStackSize)
                         // Forward jump.
                         Label* catchLabel = it.u.handler;
                         if (it.tagIndex == std::numeric_limits<uint32_t>::max()) {
+                            m_variableList->pushCatchUpdate(catchLabel, it.pushExnRef ? 1 : 0);
                             dependencyCtx.update(catchLabel->m_dependencyStart, catchLabel->id(),
                                                  STACK_OFFSET(it.stackSizeToBe), nullptr, m_variableList, it.pushExnRef);
                         } else {
