@@ -59,7 +59,7 @@ private:
     size_t m_end;
 };
 
-static void buildCatchInfo(JITCompiler* compiler, ModuleFunction* function, std::map<size_t, Label*>& labels)
+static void buildCatchInfo(JITCompiler* compiler, ModuleFunction* function, std::map<size_t, Label*>& labels, std::map<size_t, Label*>& handlers)
 {
     std::map<TryRange, size_t> ranges;
 
@@ -83,8 +83,12 @@ static void buildCatchInfo(JITCompiler* compiler, ModuleFunction* function, std:
     }
 
     for (auto it : function->catchInfo()) {
-        Label* catchLabel = labels[it.m_catchStartPosition];
+        // The start of a handler can be a branch target, so its entry is a separate block.
+        Label* catchLabel = new Label();
         size_t idx = ranges[TryRange(it.m_tryStart, it.m_tryEnd)];
+
+        ASSERT(handlers.find(it.m_catchStartPosition) == handlers.end());
+        handlers[it.m_catchStartPosition] = catchLabel;
 
         if (tryBlocks[idx].catchBlocks.size() == 0) {
             // The first catch block terminates the try block.
@@ -629,8 +633,10 @@ static void compileFunction(JITCompiler* compiler)
         it->second = new Label();
     }
 
+    std::map<size_t, Label*> handlers;
+
     compiler->initTryBlockStart();
-    buildCatchInfo(compiler, function, labels);
+    buildCatchInfo(compiler, function, labels, handlers);
 
     it = labels.begin();
     size_t nextLabelIndex = ~static_cast<size_t>(0);
@@ -644,6 +650,13 @@ static void compileFunction(JITCompiler* compiler)
     idx = 0;
     while (idx < endIdx) {
         if (idx == nextLabelIndex) {
+            auto handler = handlers.find(idx);
+
+            if (handler != handlers.end()) {
+                compiler->appendLabel(handler->second);
+                compiler->appendBranch(nullptr, ByteCode::JumpOpcode, it->second, 0);
+            }
+
             compiler->appendLabel(it->second);
 
             it++;
