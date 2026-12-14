@@ -408,15 +408,27 @@ inline static void simdNarrowOperation(ExecutionState& state, BinaryOperation* c
 
 inline static void simdAnyTrueOperation(ExecutionState& state, UnaryOperation* code, uint8_t* bp)
 {
-    using Type = typename SIMDType<uint8_t>::Type;
-    auto val = readValue<Type>(bp, code->srcOffset());
-    uint32_t result = (std::count_if(std::begin(val.v), std::end(val.v), [](uint8_t x) { return x != 0; }) >= 1);
-    writeValue<uint32_t>(bp, code->dstOffset(), result);
+    uint64_t lo = readValue<uint64_t>(bp, code->srcOffset());
+    uint64_t hi = readValue<uint64_t>(bp, code->srcOffset() + 8);
+    writeValue<uint32_t>(bp, code->dstOffset(), (lo | hi) != 0);
 }
 
 template <typename T>
 inline static void simdBitmaskOperation(ExecutionState& state, UnaryOperation* code, uint8_t* bp)
 {
+#if !defined(WALRUS_BIG_ENDIAN)
+    if (sizeof(T) <= 2) {
+        const unsigned laneBits = sizeof(T) * 8;
+        const uint64_t laneLsb = sizeof(T) == 1 ? 0x0101010101010101ull : 0x0001000100010001ull;
+        const uint64_t gather = sizeof(T) == 1 ? 0x0102040810204080ull : 0x0001000200040008ull;
+        uint64_t lo = readValue<uint64_t>(bp, code->srcOffset());
+        uint64_t hi = readValue<uint64_t>(bp, code->srcOffset() + 8);
+        lo = (((lo >> (laneBits - 1)) & laneLsb) * gather) >> (64 - laneBits);
+        hi = (((hi >> (laneBits - 1)) & laneLsb) * gather) >> (64 - laneBits);
+        writeValue<uint32_t>(bp, code->dstOffset(), static_cast<uint32_t>(lo | (hi << (64 / laneBits))));
+        return;
+    }
+#endif
     using Type = typename SIMDType<T>::Type;
     auto val = readValue<Type>(bp, code->srcOffset());
     uint32_t result = 0;
