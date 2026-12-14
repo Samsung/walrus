@@ -325,11 +325,14 @@ public:
             return;
         }
 
-        Waiter* waiter = store->getWaiter(static_cast<void*>(absoluteAddress));
+        Waiter* waiter = store->getWaiter(static_cast<void*>(absoluteAddress), true);
         std::unique_lock<std::mutex> lock(waiter->m_mutex);
 
         // Re-check under the lock so a notify between the check and the wait is not lost.
         if (loadValue() != expect) {
+            lock.unlock();
+            store->releaseWaiter(waiter);
+
             *out = AtomicWaitNotEqual;
             return;
         }
@@ -351,6 +354,10 @@ public:
             list.erase(std::find(list.begin(), list.end(), &item));
             *out = AtomicWaitTimedOut;
         }
+
+        // The mutex must be unlocked before the waiter can be freed.
+        lock.unlock();
+        store->releaseWaiter(waiter);
     }
 
     void atomicNotify(ExecutionState& state, Store* store, uint32_t offset, uint32_t addend, const uint32_t& count, uint32_t* out) const
@@ -377,9 +384,14 @@ public:
 
     void atomicNotify(Store* store, uint8_t* absoluteAddress, const uint32_t& count, uint32_t* out) const
     {
-        Waiter* waiter = store->getWaiter(static_cast<void*>(absoluteAddress));
+        Waiter* waiter = store->getWaiter(static_cast<void*>(absoluteAddress), false);
+        if (!waiter) {
+            *out = 0;
+            return;
+        }
 
-        std::lock_guard<std::mutex> lock(waiter->m_mutex);
+        waiter->m_mutex.lock();
+
         auto& list = waiter->m_waiterItemList;
         uint32_t realCount = std::min(list.size(), (size_t)count);
 
@@ -388,6 +400,9 @@ public:
             list[i]->m_condition.notify_one();
         }
         list.erase(list.begin(), list.begin() + realCount);
+
+        waiter->m_mutex.unlock();
+        store->releaseWaiter(waiter);
 
         *out = realCount;
     }

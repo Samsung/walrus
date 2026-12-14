@@ -854,18 +854,45 @@ FunctionType* Store::getDefaultFunctionType(Value::Type type)
     return const_cast<FunctionType*>(g_defaultFunctionTypes + static_cast<size_t>(type));
 }
 
-Waiter* Store::getWaiter(void* address)
+Waiter* Store::getWaiter(void* address, bool createWaiter)
 {
     std::lock_guard<std::mutex> guard(m_waiterListLock);
     for (size_t i = 0; i < m_waiterList.size(); i++) {
         if (m_waiterList[i]->m_address == address) {
+            m_waiterList[i]->m_userCount++;
             return m_waiterList[i];
         }
     }
 
+    if (!createWaiter) {
+        return nullptr;
+    }
+
     Waiter* waiter = new Waiter(address);
+    waiter->m_userCount = 1;
     m_waiterList.push_back(waiter);
     return waiter;
+}
+
+void Store::releaseWaiter(Waiter* waiter)
+{
+    std::lock_guard<std::mutex> guard(m_waiterListLock);
+    ASSERT(waiter->m_userCount > 0);
+
+    waiter->m_userCount--;
+    if (waiter->m_userCount > 0) {
+        return;
+    }
+
+    ASSERT(waiter->m_waiterItemList.empty());
+
+    auto it = std::find(m_waiterList.begin(), m_waiterList.end(), waiter);
+    ASSERT(it != m_waiterList.end());
+
+    *it = m_waiterList.back();
+    m_waiterList.pop_back();
+
+    delete waiter;
 }
 
 FunctionType* Store::createDefinedFunctionType(DefinedFunctionType type)

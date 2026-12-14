@@ -57,6 +57,7 @@ struct Waiter {
     void* m_address;
     std::mutex m_mutex;
     std::vector<WaiterItem*> m_waiterItemList;
+    size_t m_userCount = 0;
 };
 
 class Store {
@@ -230,7 +231,8 @@ public:
         return m_typeStore;
     }
 
-    Waiter* getWaiter(void* address);
+    Waiter* getWaiter(void* address, bool createWaiter);
+    void releaseWaiter(Waiter* waiter);
 
     ComponentContext* context() const
     {
