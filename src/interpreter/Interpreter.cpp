@@ -252,6 +252,31 @@ T intShl(ExecutionState& state, T lhs, T rhs) { return lhs << shiftMask(rhs); }
 template <typename T>
 T intShr(ExecutionState& state, T lhs, T rhs) { return lhs >> shiftMask(rhs); }
 template <typename T>
+uint64_t intShlLanes(uint64_t lanes, uint32_t amount)
+{
+    const unsigned laneBits = sizeof(T) * 8;
+    const uint64_t laneMask = ~0ull >> (64 - laneBits);
+    const uint64_t laneLsb = ~0ull / laneMask;
+    const unsigned shift = amount & (laneBits - 1);
+    return (lanes << shift) & (laneLsb * ((laneMask << shift) & laneMask));
+}
+template <typename T>
+uint64_t intShrLanes(uint64_t lanes, uint32_t amount)
+{
+    const unsigned laneBits = sizeof(T) * 8;
+    const uint64_t laneMask = ~0ull >> (64 - laneBits);
+    const uint64_t laneLsb = ~0ull / laneMask;
+    const unsigned shift = amount & (laneBits - 1);
+    if (std::is_signed<T>::value && laneBits == 64) {
+        return static_cast<uint64_t>(static_cast<int64_t>(lanes) >> shift);
+    }
+    uint64_t result = (lanes >> shift) & (laneLsb * (laneMask >> shift));
+    if (std::is_signed<T>::value) {
+        result |= ((lanes >> (laneBits - 1)) & laneLsb) * (((laneMask << (laneBits - 1 - shift)) << 1) & laneMask);
+    }
+    return result;
+}
+template <typename T>
 T intMin(ExecutionState& state, T lhs, T rhs) { return std::min(lhs, rhs); }
 template <typename T>
 T intMax(ExecutionState& state, T lhs, T rhs) { return std::max(lhs, rhs); }
@@ -604,20 +629,17 @@ ByteCodeStackOffset* Interpreter::interpret(ExecutionState& state,
         NEXT_INSTRUCTION();                                        \
     }
 
-#define SIMD_BINARY_SHIFT_OPERATION(name, op, opType)                   \
-    DEFINE_OPCODE(name)                                                 \
-    {                                                                   \
-        using Type = typename SIMDType<opType>::Type;                   \
-        name* code = (name*)programCounter;                             \
-        auto lhs = readValue<Type>(bp, code->srcOffset()[0]);           \
-        auto amount = readValue<uint32_t>(bp, code->srcOffset()[1]);    \
-        Type result;                                                    \
-        for (uint8_t i = 0; i < Type::Lanes; i++) {                     \
-            result[i] = op(state, lhs[i], static_cast<opType>(amount)); \
-        }                                                               \
-        writeValue<Type>(bp, code->dstOffset(), result);                \
-        ADD_PROGRAM_COUNTER(name);                                      \
-        NEXT_INSTRUCTION();                                             \
+#define SIMD_BINARY_SHIFT_OPERATION(name, op, opType)                \
+    DEFINE_OPCODE(name)                                              \
+    {                                                                \
+        name* code = (name*)programCounter;                          \
+        auto lanes = readValue<U64x2>(bp, code->srcOffset()[0]);     \
+        auto amount = readValue<uint32_t>(bp, code->srcOffset()[1]); \
+        lanes.v[0] = op##Lanes<opType>(lanes.v[0], amount);          \
+        lanes.v[1] = op##Lanes<opType>(lanes.v[1], amount);          \
+        writeValue<U64x2>(bp, code->dstOffset(), lanes);             \
+        ADD_PROGRAM_COUNTER(name);                                   \
+        NEXT_INSTRUCTION();                                          \
     }
 
 #define SIMD_BINARY_OTHER_OPERATION(name, op)            \
