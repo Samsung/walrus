@@ -247,22 +247,10 @@ Instance* Module::instantiate(ExecutionState& state, const ExternVector& imports
         void* initValue = nullptr;
 
         if (tableType->function()) {
-            struct RunData {
-                Instance* instance;
-                Module* module;
-                ModuleFunction* mf;
-                void* initValue;
-            } data = { instance, this, tableType->function(), nullptr };
-            Walrus::Trap trap;
-            trap.run([](Walrus::ExecutionState& state, void* d) {
-                RunData* data = reinterpret_cast<RunData*>(d);
-                DefinedFunction fakeFunction(data->instance, data->mf);
-                Value result;
-                fakeFunction.call(state, nullptr, &result);
-                data->initValue = result.asReference();
-            },
-                     &data);
-            initValue = data.initValue;
+            DefinedFunction fakeFunction(instance, tableType->function());
+            Value result;
+            fakeFunction.call(state, nullptr, &result);
+            initValue = result.asReference();
         }
 
         instance->m_tables[tableIndex] = Table::createTable(m_store, tableType->type(), tableType->initialSize(), tableType->maximumSize(), tableType->is64(), initValue);
@@ -293,21 +281,10 @@ Instance* Module::instantiate(ExecutionState& state, const ExternVector& imports
         instance->m_globals[globIndex] = Global::createGlobal(m_store, Value(globalType->type()), globalType->type());
 
         if (globalType->function()) {
-            struct RunData {
-                Instance* instance;
-                Module* module;
-                ModuleFunction* mf;
-                size_t index;
-            } data = { instance, this, globalType->function(), globIndex };
-            Walrus::Trap trap;
-            trap.run([](Walrus::ExecutionState& state, void* d) {
-                RunData* data = reinterpret_cast<RunData*>(d);
-                DefinedFunction fakeFunction(data->instance, data->mf);
-                Value result;
-                fakeFunction.call(state, nullptr, &result);
-                data->instance->m_globals[data->index]->setValue(result);
-            },
-                     &data);
+            DefinedFunction fakeFunction(instance, globalType->function());
+            Value result;
+            fakeFunction.call(state, nullptr, &result);
+            instance->m_globals[globIndex]->setValue(result);
         }
 
         globIndex++;
@@ -321,44 +298,27 @@ Instance* Module::instantiate(ExecutionState& state, const ExternVector& imports
         new (instance->m_elementSegments + i) ElementSegment(exprs.size());
         void** result = instance->m_elementSegments[i].elements();
 
-        for (size_t j = 0; j < exprs.size(); j++) {
-            struct RunData {
-                Instance* instance;
-                ModuleFunction* exprFunc;
-                void* ref;
-            } data = { instance, exprs[j], nullptr };
-            Walrus::Trap trap;
-            trap.run([](Walrus::ExecutionState& state, void* d) {
-                RunData* data = reinterpret_cast<RunData*>(d);
-                DefinedFunction fakeFunction(data->instance, data->exprFunc);
+        try {
+            for (size_t j = 0; j < exprs.size(); j++) {
+                DefinedFunction fakeFunction(instance, exprs[j]);
                 Value func;
                 fakeFunction.call(state, nullptr, &func);
-                data->ref = func.asReference();
-            },
-                     &data);
-
-            result[j] = data.ref;
+                result[j] = func.asReference();
+            }
+        } catch (Exception*) {
+            // Functions already stored in imported tables can still use this unfinished segment.
+            instance->m_elementSegments[i].drop();
+            throw;
         }
 
         if (elem->mode() == SegmentMode::Active) {
             uint64_t offset = 0;
             Table* table = instance->m_tables[elem->tableIndex()];
             if (elem->hasOffsetFunction()) {
-                struct RunData {
-                    Instance* instance;
-                    ModuleFunction* offsetFunc;
-                    bool is64;
-                    uint64_t& offset;
-                } data = { instance, elem->offsetFunction(), table->is64(), offset };
-                Walrus::Trap trap;
-                trap.run([](Walrus::ExecutionState& state, void* d) {
-                    RunData* data = reinterpret_cast<RunData*>(d);
-                    DefinedFunction fakeFunction(data->instance, data->offsetFunc);
-                    Value offset;
-                    fakeFunction.call(state, nullptr, &offset);
-                    data->offset = data->is64 ? offset.asI64() : offset.asI32();
-                },
-                         &data);
+                DefinedFunction fakeFunction(instance, elem->offsetFunction());
+                Value value;
+                fakeFunction.call(state, nullptr, &value);
+                offset = table->is64() ? value.asI64() : value.asI32();
             }
 
             if (UNLIKELY(elem->tableIndex() >= numberOfTableTypes())) {
@@ -381,35 +341,21 @@ Instance* Module::instantiate(ExecutionState& state, const ExternVector& imports
     for (size_t i = 0; i < m_datas.size(); i++) {
         Data* init = m_datas[i];
         instance->m_dataSegments[i] = DataSegment(init);
-        struct RunData {
-            Data* init;
-            Instance* instance;
-            Module* module;
-        } data = { init, instance, this };
-        Walrus::Trap trap;
-        auto result = trap.run([](Walrus::ExecutionState& state, void* d) {
-            RunData* data = reinterpret_cast<RunData*>(d);
-            if (data->init->moduleFunction()->byteCodeSize()) {
-                DefinedFunction fakeFunction(data->instance,
-                                             data->init->moduleFunction());
-                Value offset;
-                fakeFunction.call(state, nullptr, &offset);
 
-                Memory* m = data->instance->memory(data->init->memIndex());
-                const auto& initData = data->init->initData();
-                uint64_t offsetValue = (offset.type() == Value::I32) ? static_cast<uint32_t>(offset.asI32()) : static_cast<uint64_t>(offset.asI64());
+        if (init->moduleFunction()->byteCodeSize()) {
+            DefinedFunction fakeFunction(instance, init->moduleFunction());
+            Value offset;
+            fakeFunction.call(state, nullptr, &offset);
 
-                if (m->sizeInByte() >= initData.size() && m->sizeInByte() - initData.size() >= offsetValue) {
-                    memcpyEndianAware(m->buffer(), initData.data(), m->sizeInByte(), initData.size(), offsetValue, 0, initData.size());
-                } else {
-                    Trap::throwException("out of bounds memory access");
-                }
+            Memory* m = instance->memory(init->memIndex());
+            const auto& initData = init->initData();
+            uint64_t offsetValue = (offset.type() == Value::I32) ? static_cast<uint32_t>(offset.asI32()) : static_cast<uint64_t>(offset.asI64());
+
+            if (m->sizeInByte() >= initData.size() && m->sizeInByte() - initData.size() >= offsetValue) {
+                memcpyEndianAware(m->buffer(), initData.data(), m->sizeInByte(), initData.size(), offsetValue, 0, initData.size());
+            } else {
+                Trap::throwException("out of bounds memory access");
             }
-        },
-                               &data);
-
-        if (result.exception) {
-            Trap::throwException(result.exception);
         }
     }
 
