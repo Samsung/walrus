@@ -143,6 +143,12 @@ struct SIMDType<double> {
     using Type = F64x2;
 };
 
+#if defined(WALRUS_32)
+typedef uint32_t SIMDWord;
+#else
+typedef uint64_t SIMDWord;
+#endif
+
 #if defined(WALRUS_ENABLE_COMPUTED_GOTO)
 static void initAddressToOpcodeTable()
 {
@@ -251,26 +257,26 @@ template <typename T>
 T intShl(ExecutionState& state, T lhs, T rhs) { return lhs << shiftMask(rhs); }
 template <typename T>
 T intShr(ExecutionState& state, T lhs, T rhs) { return lhs >> shiftMask(rhs); }
-template <typename T>
-uint64_t intShlLanes(uint64_t lanes, uint32_t amount)
+template <typename T, typename W>
+W intShlLanes(W lanes, uint32_t amount)
 {
     const unsigned laneBits = sizeof(T) * 8;
-    const uint64_t laneMask = ~0ull >> (64 - laneBits);
-    const uint64_t laneLsb = ~0ull / laneMask;
+    const W laneMask = static_cast<W>(~W(0)) >> (sizeof(W) * 8 - laneBits);
+    const W laneLsb = static_cast<W>(~W(0)) / laneMask;
     const unsigned shift = amount & (laneBits - 1);
     return (lanes << shift) & (laneLsb * ((laneMask << shift) & laneMask));
 }
-template <typename T>
-uint64_t intShrLanes(uint64_t lanes, uint32_t amount)
+template <typename T, typename W>
+W intShrLanes(W lanes, uint32_t amount)
 {
     const unsigned laneBits = sizeof(T) * 8;
-    const uint64_t laneMask = ~0ull >> (64 - laneBits);
-    const uint64_t laneLsb = ~0ull / laneMask;
+    const W laneMask = static_cast<W>(~W(0)) >> (sizeof(W) * 8 - laneBits);
+    const W laneLsb = static_cast<W>(~W(0)) / laneMask;
     const unsigned shift = amount & (laneBits - 1);
-    if (std::is_signed<T>::value && laneBits == 64) {
-        return static_cast<uint64_t>(static_cast<int64_t>(lanes) >> shift);
+    if (std::is_signed<T>::value && sizeof(T) == sizeof(W)) {
+        return static_cast<W>(static_cast<typename std::make_signed<W>::type>(lanes) >> shift);
     }
-    uint64_t result = (lanes >> shift) & (laneLsb * (laneMask >> shift));
+    W result = (lanes >> shift) & (laneLsb * (laneMask >> shift));
     if (std::is_signed<T>::value) {
         result |= ((lanes >> (laneBits - 1)) & laneLsb) * (((laneMask << (laneBits - 1 - shift)) << 1) & laneMask);
     }
@@ -443,14 +449,18 @@ inline static void simdBitmaskOperation(ExecutionState& state, UnaryOperation* c
 {
 #if !defined(WALRUS_BIG_ENDIAN)
     if (sizeof(T) <= 2) {
+        using Words = SIMDValue<SIMDWord, sizeof(Vec128) / sizeof(SIMDWord)>;
         const unsigned laneBits = sizeof(T) * 8;
-        const uint64_t laneLsb = sizeof(T) == 1 ? 0x0101010101010101ull : 0x0001000100010001ull;
-        const uint64_t gather = sizeof(T) == 1 ? 0x0102040810204080ull : 0x0001000200040008ull;
-        uint64_t lo = readValue<uint64_t>(bp, code->srcOffset());
-        uint64_t hi = readValue<uint64_t>(bp, code->srcOffset() + 8);
-        lo = (((lo >> (laneBits - 1)) & laneLsb) * gather) >> (64 - laneBits);
-        hi = (((hi >> (laneBits - 1)) & laneLsb) * gather) >> (64 - laneBits);
-        writeValue<uint32_t>(bp, code->dstOffset(), static_cast<uint32_t>(lo | (hi << (64 / laneBits))));
+        const unsigned wordBits = sizeof(SIMDWord) * 8;
+        const SIMDWord laneLsb = static_cast<SIMDWord>(sizeof(T) == 1 ? 0x0101010101010101ull : 0x0001000100010001ull);
+        const SIMDWord gather = static_cast<SIMDWord>((sizeof(T) == 1 ? 0x0102040810204080ull : 0x0001000200040008ull) >> (64 - wordBits));
+        auto words = readValue<Words>(bp, code->srcOffset());
+        uint32_t result = 0;
+        for (uint8_t i = 0; i < Words::Lanes; i++) {
+            SIMDWord bits = (((words.v[i] >> (laneBits - 1)) & laneLsb) * gather) >> (wordBits - laneBits);
+            result |= static_cast<uint32_t>(bits) << (i * (wordBits / laneBits));
+        }
+        writeValue<uint32_t>(bp, code->dstOffset(), result);
         return;
     }
 #endif
@@ -629,17 +639,20 @@ ByteCodeStackOffset* Interpreter::interpret(ExecutionState& state,
         NEXT_INSTRUCTION();                                        \
     }
 
-#define SIMD_BINARY_SHIFT_OPERATION(name, op, opType)                \
-    DEFINE_OPCODE(name)                                              \
-    {                                                                \
-        name* code = (name*)programCounter;                          \
-        auto lanes = readValue<U64x2>(bp, code->srcOffset()[0]);     \
-        auto amount = readValue<uint32_t>(bp, code->srcOffset()[1]); \
-        lanes.v[0] = op##Lanes<opType>(lanes.v[0], amount);          \
-        lanes.v[1] = op##Lanes<opType>(lanes.v[1], amount);          \
-        writeValue<U64x2>(bp, code->dstOffset(), lanes);             \
-        ADD_PROGRAM_COUNTER(name);                                   \
-        NEXT_INSTRUCTION();                                          \
+#define SIMD_BINARY_SHIFT_OPERATION(name, op, opType)                                                 \
+    DEFINE_OPCODE(name)                                                                               \
+    {                                                                                                 \
+        name* code = (name*)programCounter;                                                           \
+        using Word = std::conditional<(sizeof(opType) > sizeof(SIMDWord)), uint64_t, SIMDWord>::type; \
+        using Words = SIMDValue<Word, sizeof(Vec128) / sizeof(Word)>;                                 \
+        auto words = readValue<Words>(bp, code->srcOffset()[0]);                                      \
+        auto amount = readValue<uint32_t>(bp, code->srcOffset()[1]);                                  \
+        for (uint8_t i = 0; i < Words::Lanes; i++) {                                                  \
+            words.v[i] = op##Lanes<opType>(words.v[i], amount);                                       \
+        }                                                                                             \
+        writeValue<Words>(bp, code->dstOffset(), words);                                              \
+        ADD_PROGRAM_COUNTER(name);                                                                    \
+        NEXT_INSTRUCTION();                                                                           \
     }
 
 #define SIMD_BINARY_OTHER_OPERATION(name, op)            \
