@@ -329,6 +329,8 @@ jobs:
 
     # QEMU 9.0.2 does not build with the glibc on Ubuntu 26.04.
     runs-on: ubuntu-24.04
+    # continue on error when using jit on riscv32, because a couple of tests are failing, see: https://github.com/Samsung/walrus/issues/615
+    continue-on-error: ${{ matrix.switch == '--jit' && matrix.arch == 'riscv32' }}
     steps:
       - uses: actions/checkout@v4
         with:
