@@ -38,8 +38,15 @@ class FunctionType;
 #define IF_DEBUG_ENABLED(x) x
 #endif /* NDEBUG */
 
+#if defined(WALRUS_PROFILER)
+#define F_PROFILE(F) F(ProfileBlock)
+#else
+#define F_PROFILE(F)
+#endif
+
 #define FOR_EACH_BYTECODE_OP(F) \
     F_NOP(F)                    \
+    F_PROFILE(F)                \
     F(Unreachable)              \
     F(Throw)                    \
     F(ThrowRef)                 \
@@ -1554,6 +1561,12 @@ public:
     ByteCodeStackOffset stackOffset() const { return m_stackOffset; }
     uint32_t uint32Value() const { return m_value; }
     int32_t int32Value() const { return static_cast<int32_t>(m_value); }
+#if defined(WALRUS_PROFILER)
+    void setInt32Value(int32_t value)
+    {
+        m_value = static_cast<uint32_t>(value);
+    }
+#endif
     BranchHint branchHint() const { return m_branchHint; }
     void setBranchHint(BranchHint hint) { m_branchHint = hint; }
 
@@ -2587,6 +2600,12 @@ public:
 
     ByteCodeStackOffset condOffset() const { return m_condOffset; }
     int32_t defaultOffset() const { return m_defaultOffset; }
+#if defined(WALRUS_PROFILER)
+    void setDefaultOffset(int32_t offset)
+    {
+        m_defaultOffset = offset;
+    }
+#endif
     static inline size_t offsetOfDefault() { return offsetof(BrTable, m_defaultOffset); }
 
     uint32_t tableSize() const { return m_tableSize; }
@@ -5433,6 +5452,32 @@ public:
 protected:
 };
 #endif /* !NDEBUG*/
+
+#if defined(WALRUS_PROFILER)
+class ProfileBlock : public ByteCode {
+public:
+    ProfileBlock(uint32_t slot, uint32_t length)
+        : ByteCode(Opcode::ProfileBlockOpcode)
+        , m_slot(slot)
+        , m_length(length)
+    {
+    }
+
+    uint32_t slot() const { return m_slot; }
+    uint32_t length() const { return m_length; }
+
+#if !defined(NDEBUG)
+    void dump(size_t pos)
+    {
+        printf("profile_block slot: %" PRIu32 " length: %" PRIu32, slot(), length());
+    }
+#endif
+
+protected:
+    uint32_t m_slot;
+    uint32_t m_length;
+};
+#endif
 
 class Unreachable : public ByteCode {
 public:

@@ -17,6 +17,10 @@
 /* Only included by jit-backend.cc */
 
 struct MemAddress {
+#if defined(WALRUS_PROFILER)
+    static const uint32_t AccessShift = 9;
+#endif
+
     enum Options : uint16_t {
         LoadInteger = 1 << 0,
         LoadFloat = 1 << 1,
@@ -31,6 +35,10 @@ struct MemAddress {
         // Limits the resulting addressing mode to a base register with no offset.
         AbsoluteAddress = 1 << 6,
         NoOffset = 1 << 7,
+#if defined(WALRUS_PROFILER)
+        ReadAccess = Memory::ReadAccess << AccessShift,
+        WriteAccess = Memory::WriteAccess << AccessShift,
+#endif
     };
 
     MemAddress(uint16_t options, uint16_t info, uint8_t baseReg, uint8_t offsetReg, uint8_t sourceReg)
@@ -171,6 +179,7 @@ void MemAddress::check(sljit_compiler* compiler, Operand* offsetOperand, uint64_
 
         if (offset + size <= initialMemorySize) {
             ASSERT(baseReg != 0);
+            PROFILE(emitProfileAccess(compiler, targetBufferOffset, 0, offset, options >> AccessShift));
             sljit_emit_op1(compiler, SLJIT_MOV_P, baseReg, 0, SLJIT_MEM1(kInstanceReg),
                            targetBufferOffset + offsetof(Memory::TargetBuffer, buffer));
             memArg.arg = SLJIT_MEM1(baseReg);
@@ -197,6 +206,8 @@ void MemAddress::check(sljit_compiler* compiler, Operand* offsetOperand, uint64_
 
         sljit_jump* cmp = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, offsetReg, 0, SLJIT_TMP_DEST_REG, 0);
         context->appendTrapJump(ExecutionContext::OutOfBoundsMemAccessError, cmp);
+
+        PROFILE(emitProfileAccess(compiler, targetBufferOffset, 0, offset, options >> AccessShift));
 
         memArg.arg = SLJIT_MEM2(baseReg, offsetReg);
         memArg.argw = 0;
@@ -258,6 +269,8 @@ void MemAddress::check(sljit_compiler* compiler, Operand* offsetOperand, uint64_
             context->appendTrapJump(ExecutionContext::UnalignedAtomicError, sljit_emit_jump(compiler, SLJIT_NOT_ZERO));
         }
 
+        PROFILE(emitProfileAccess(compiler, targetBufferOffset, offsetReg, 0, options >> AccessShift));
+
         if (options & NO_OFFSET_OR_ABSOLUTE) {
             sljit_emit_op2(compiler, SLJIT_ADD, baseReg, 0, baseReg, 0, offsetReg, 0);
             memArg.arg = SLJIT_MEM1(baseReg);
@@ -272,6 +285,8 @@ void MemAddress::check(sljit_compiler* compiler, Operand* offsetOperand, uint64_
         sljit_emit_op2u(compiler, SLJIT_AND | SLJIT_SET_Z, offsetReg, 0, SLJIT_IMM, size - 1);
         context->appendTrapJump(ExecutionContext::UnalignedAtomicError, sljit_emit_jump(compiler, SLJIT_NOT_ZERO));
     }
+
+    PROFILE(emitProfileAccess(compiler, targetBufferOffset, offsetReg, 0, options >> AccessShift));
 
     memArg.arg = SLJIT_MEM2(baseReg, offsetReg);
     memArg.argw = 0;
@@ -379,6 +394,7 @@ static void emitAtomicLoadStore64(sljit_compiler* compiler, Instruction* instr)
         }
     }
 
+    PROFILE(options |= (isLoad ? MemAddress::ReadAccess : MemAddress::WriteAccess));
     MemAddress addr(options, instr->info(), instr->requiredReg(0), instr->requiredReg(1), 0);
     addr.check(compiler, operands, offset, size, memIndex);
 
@@ -731,6 +747,7 @@ static void emitLoad(sljit_compiler* compiler, Instruction* instr)
 #endif /* HAS_SIMD */
 
     Operand* operands = instr->operands();
+    PROFILE(options |= MemAddress::ReadAccess);
     MemAddress addr(options, instr->info(), instr->requiredReg(start + 0), instr->requiredReg(start + 1), 0);
 
     addr.check(compiler, operands, offset, size, memIndex);
@@ -928,6 +945,7 @@ static void emitLoadLaneSIMD(sljit_compiler* compiler, Instruction* instr)
         sljit_emit_simd_mov(compiler, SLJIT_SIMD_LOAD | simdType, dstReg, initValue.arg, 0);
     }
 
+    PROFILE(options |= MemAddress::ReadAccess);
     MemAddress addr(options, instr->info(), instr->requiredReg(1), instr->requiredReg(2), 0);
     addr.check(compiler, operands, offset, size, memIndex);
 
@@ -1179,6 +1197,7 @@ static void emitStore(sljit_compiler* compiler, Instruction* instr)
 #endif /* HAS_SIMD */
 
     Operand* operands = instr->operands();
+    PROFILE(options |= MemAddress::WriteAccess);
     MemAddress addr(options, instr->info(), instr->requiredReg(start), instr->requiredReg(start + 1), instr->requiredReg(start == 0 ? 2 : 0));
 #if (defined SLJIT_32BIT_ARCHITECTURE && SLJIT_32BIT_ARCHITECTURE)
     JITArgPair valueArgPair;
@@ -1389,6 +1408,7 @@ static void emitAtomicRmw64(sljit_compiler* compiler, Instruction* instr)
         }
     }
 
+    PROFILE(options |= MemAddress::WriteAccess);
     MemAddress addr(options, instr->info(), instr->requiredReg(0), instr->requiredReg(1), 0);
     addr.check(compiler, operands, offset, size, memIndex);
 
@@ -1506,6 +1526,7 @@ static void emitAtomicRmwCmpxchg64(sljit_compiler* compiler, Instruction* instr)
         }
     }
 
+    PROFILE(options |= MemAddress::WriteAccess);
     MemAddress addr(options, instr->info(), instr->requiredReg(0), instr->requiredReg(1), instr->requiredReg(2));
     addr.check(compiler, operands, offset, size, memIndex);
 
@@ -2051,6 +2072,7 @@ static void emitAtomic(sljit_compiler* compiler, Instruction* instr)
     }
 
     Operand* operands = instr->operands();
+    PROFILE(options |= MemAddress::WriteAccess);
     MemAddress addr(options, instr->info(), instr->requiredReg(0), instr->requiredReg(1), instr->requiredReg(2));
 
 #if (defined SLJIT_32BIT_ARCHITECTURE && SLJIT_32BIT_ARCHITECTURE)

@@ -45,6 +45,13 @@ ENDIF()
 IF (WALRUS_JITPERF)
     SET (WALRUS_CXXFLAGS ${WALRUS_CXXFLAGS} -DWALRUS_JITPERF)
 ENDIF()
+IF (WALRUS_PROFILER)
+    SET (WALRUS_CXXFLAGS ${WALRUS_CXXFLAGS} -DWALRUS_PROFILER)
+    IF (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        # The profiler build pushes the interpreter dispatch past GCC's 16-byte goto duplication limit, which slows it down
+        SET (WALRUS_CXXFLAGS ${WALRUS_CXXFLAGS} --param=max-goto-duplication-insns=16)
+    ENDIF()
+ENDIF()
 
 # Test instrumentation is compiled out of ordinary product builds.
 IF (WALRUS_BUILD_API_TESTS)
