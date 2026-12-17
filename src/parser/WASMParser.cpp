@@ -2014,6 +2014,7 @@ public:
     {
         BlockInfo b(BlockInfo::Loop, sigType, *this);
         m_blockInfo.push_back(b);
+        m_currentFunction->m_hasLoop = true;
     }
 
     virtual void OnBlockExpr(Type sigType) override
@@ -4126,7 +4127,12 @@ std::pair<Optional<Module*>, std::string> WASMParser::parseBinary(Store* store, 
     Module* module = new Module(store, delegate.parsingResult());
 #if defined(WALRUS_ENABLE_JIT)
     if (JITFlags & JITFlagValue::useJIT) {
-        module->jitCompile(nullptr, 0, JITFlags);
+        const char* lazy = getenv("WALRUS_JIT_LAZY");
+        if (lazy != nullptr && strcmp(lazy, "0") != 0) {
+            module->jitCompileLazily(JITFlags);
+        } else {
+            module->jitCompile(nullptr, 0, JITFlags);
+        }
     }
 #endif
 

@@ -3807,8 +3807,9 @@ const uint8_t* VariableList::getOperandDescriptor(Instruction* instr)
 void Module::jitCompile(ModuleFunction** functions, size_t functionsLength, uint32_t JITFlags)
 {
     JITCompiler compiler(this, JITFlags);
+    bool compileAll = (functionsLength == 0);
 
-    if (functionsLength == 0) {
+    if (compileAll) {
         size_t functionCount = m_functions.size();
 
         for (size_t i = 0; i < functionCount; i++) {
@@ -3841,8 +3842,29 @@ void Module::jitCompile(ModuleFunction** functions, size_t functionsLength, uint
 #if defined(__GLIBC__)
     // The analysis above frees everything it allocated, but the freed chunks are
     // small and scattered through the arena. malloc_trim() handle that problem.
-    malloc_trim(0);
+    if (compileAll) {
+        malloc_trim(0);
+    }
 #endif
+}
+
+void Module::jitCompileLazily(uint32_t JITFlags)
+{
+    m_lazyJITFlags = JITFlags;
+
+    for (auto function : m_functions) {
+        function->setJITCallCountdown(function->hasLoop() ? 1 : 3);
+    }
+}
+
+void Module::jitCompileOnCall(ModuleFunction* function)
+{
+    uint32_t countdown = function->jitCallCountdown() - 1;
+    function->setJITCallCountdown(countdown);
+
+    if (countdown == 0) {
+        jitCompile(&function, 1, m_lazyJITFlags);
+    }
 }
 
 } // namespace Walrus

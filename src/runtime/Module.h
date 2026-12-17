@@ -218,6 +218,7 @@ public:
     ~ModuleFunction();
 
     bool hasTryCatch() const { return m_hasTryCatch; }
+    bool hasLoop() const { return m_hasLoop; }
     uint32_t requiredStackSize() const { return m_requiredStackSize; }
     FunctionType* functionType() const { return m_functionType; }
 
@@ -254,10 +255,14 @@ public:
     {
         return m_jitFunction;
     }
+
+    uint32_t jitCallCountdown() const { return m_jitCallCountdown; }
+    void setJITCallCountdown(uint32_t countdown) { m_jitCallCountdown = countdown; }
 #endif
 
 private:
     bool m_hasTryCatch;
+    bool m_hasLoop;
     uint32_t m_requiredStackSize;
     FunctionType* m_functionType;
     ValueTypeVector m_local;
@@ -269,6 +274,7 @@ private:
     Vector<CatchInfo, std::allocator<CatchInfo>> m_catchInfo;
 #if defined(WALRUS_ENABLE_JIT)
     JITFunction* m_jitFunction;
+    uint32_t m_jitCallCountdown;
 #endif
 };
 
@@ -459,6 +465,8 @@ public:
 #if defined(WALRUS_ENABLE_JIT)
     /* Passing 0 as functionsLength compiles all functions. */
     void jitCompile(ModuleFunction** functions, size_t functionsLength, uint32_t JITFlags);
+    void jitCompileLazily(uint32_t JITFlags);
+    void jitCompileOnCall(ModuleFunction* function);
 #endif
 
 private:
@@ -484,6 +492,7 @@ private:
     TagTypeVector m_tagTypes;
 #if defined(WALRUS_ENABLE_JIT)
     JITModule* m_jitModule;
+    uint32_t m_lazyJITFlags;
 #endif
 };
 
