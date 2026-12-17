@@ -86,6 +86,9 @@ private:
 
         while (true) {
 #if defined(WALRUS_ENABLE_JIT)
+            if (UNLIKELY(moduleFunction->jitCallCountdown() != 0)) {
+                function->instance()->module()->jitCompileOnCall(moduleFunction);
+            }
             if (moduleFunction->jitFunction() != nullptr) {
                 const JITFunction* jitFunc = moduleFunction->jitFunction();
                 ExecutionContext context(jitFunc->instanceConstData(), newState, function->instance());

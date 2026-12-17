@@ -50,6 +50,7 @@ DEFAULT_RUNNERS = []
 JIT_EXCLUDE_FILES = []
 jit = False
 jit_no_reg_alloc = False
+jit_eager = False
 web_assembly3 = False
 
 
@@ -138,6 +139,8 @@ def _run_wast_tests(engine, files, is_fail, mapdir="./", args=None):
             subprocess_args.append("--jit")
         if jit_no_reg_alloc:
             subprocess_args.append("--jit-no-reg-alloc")
+        if jit_eager:
+            subprocess_args.append("--jit-eager")
         if web_assembly3:
             subprocess_args.append("--enable-web-assembly3")
         if args:
@@ -339,6 +342,7 @@ def run_wasi_tests(engine):
 
 @runner('jit', default=True)
 def run_jit_tests(engine):
+    global jit_eager
     TEST_DIR = join(PROJECT_SOURCE_DIR, 'test', 'jit')
 
     print('Running jit tests:')
@@ -347,6 +351,13 @@ def run_jit_tests(engine):
 
     tests_total = len(xpass)
     fail_total = xpass_result
+
+    if jit or jit_no_reg_alloc:
+        jit_eager = True
+        fail_total += _run_wast_tests(engine, xpass, False)
+        jit_eager = False
+        tests_total += len(xpass)
+
     print('TOTAL: %d' % (tests_total))
     print('%sPASS : %d%s' %
           (COLOR_GREEN, tests_total - fail_total, COLOR_RESET))
