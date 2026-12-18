@@ -398,8 +398,20 @@ static void simdEmitFMinMax(sljit_compiler* compiler, sljit_s32 type, sljit_s32 
     simdEmitTypedOp(compiler, type, SimdOp::vmfeq_vv, mask, rn, rn);
     simdEmitOp(compiler, SimdOp::vmfeq_vv, tmp, rm, rm);
     simdEmitOp(compiler, SimdOp::vand_vv, mask, mask, tmp);
+#if (defined SLJIT_32BIT_ARCHITECTURE && SLJIT_32BIT_ARCHITECTURE)
+    if (type == (SLJIT_SIMD_FLOAT | SLJIT_SIMD_ELEM_64)) {
+        sljit_emit_op1(compiler, SLJIT_MOV, gptmp, 0, SLJIT_IMM, 52);
+        simdEmitOp(compiler, SimdOp::vmv_vi, tmp, 0, 0x1f, SimdOp::rmIsImm | SimdOp::rnIsImm);
+        simdEmitOp(compiler, SimdOp::vsll_vx, tmp, tmp, gptmp, SimdOp::rmIsGpr);
+        simdEmitOp(compiler, SimdOp::vsrl_vi, tmp, tmp, 1, SimdOp::rmIsImm);
+    } else {
+        sljit_emit_op1(compiler, SLJIT_MOV, gptmp, 0, SLJIT_IMM, 0x7FC00000U);
+        simdEmitOp(compiler, SimdOp::vmv_vx, tmp, 0, gptmp, SimdOp::rmIsGpr | SimdOp::rnIsImm);
+    }
+#else
     sljit_emit_op1(compiler, SLJIT_MOV, gptmp, 0, SLJIT_IMM, type == (SLJIT_SIMD_FLOAT | SLJIT_SIMD_ELEM_64) ? 0x7FF8000000000000 : 0x7FC00000U);
     simdEmitOp(compiler, SimdOp::vmv_vx, tmp, 0, gptmp, SimdOp::rmIsGpr | SimdOp::rnIsImm);
+#endif
     simdEmitOp(compiler, opcode ^ SimdOp::vm, tmp, rn, rm);
     simdEmitOp(compiler, SimdOp::vmv_vv, rd, 0, tmp, SimdOp::rnIsImm);
 }

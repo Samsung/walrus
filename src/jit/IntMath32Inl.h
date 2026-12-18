@@ -124,6 +124,41 @@ static void emitSimpleBinary64(sljit_compiler* compiler, sljit_s32 op1, sljit_s3
 {
     sljit_s32 dst0 = instr->requiredReg(0);
     sljit_s32 dst1 = instr->requiredReg(1);
+    sljit_s32 zeroOp = op1 & ~SLJIT_SET_CARRY;
+
+    if (zeroOp != SLJIT_AND) {
+        if (zeroOp != SLJIT_SUB && args[0].arg1 == SLJIT_IMM && args[0].arg1w == 0) {
+            if (args[2].arg1 != args[1].arg1 || args[2].arg1w != args[1].arg1w) {
+                sljit_emit_op1(compiler, SLJIT_MOV, args[2].arg1, args[2].arg1w, args[1].arg1, args[1].arg1w);
+            }
+            sljit_emit_op2(compiler, zeroOp, args[2].arg2, args[2].arg2w, args[0].arg2, args[0].arg2w, args[1].arg2, args[1].arg2w);
+            return;
+        }
+        if (args[1].arg1 == SLJIT_IMM && args[1].arg1w == 0) {
+            if (args[2].arg1 != args[0].arg1 || args[2].arg1w != args[0].arg1w) {
+                sljit_emit_op1(compiler, SLJIT_MOV, args[2].arg1, args[2].arg1w, args[0].arg1, args[0].arg1w);
+            }
+            sljit_emit_op2(compiler, zeroOp, args[2].arg2, args[2].arg2w, args[0].arg2, args[0].arg2w, args[1].arg2, args[1].arg2w);
+            return;
+        }
+
+        if (zeroOp == SLJIT_OR || zeroOp == SLJIT_XOR) {
+            if (args[0].arg2 == SLJIT_IMM && args[0].arg2w == 0) {
+                if (args[2].arg2 != args[1].arg2 || args[2].arg2w != args[1].arg2w) {
+                    sljit_emit_op1(compiler, SLJIT_MOV, args[2].arg2, args[2].arg2w, args[1].arg2, args[1].arg2w);
+                }
+                sljit_emit_op2(compiler, op1, args[2].arg1, args[2].arg1w, args[0].arg1, args[0].arg1w, args[1].arg1, args[1].arg1w);
+                return;
+            }
+            if (args[1].arg2 == SLJIT_IMM && args[1].arg2w == 0) {
+                if (args[2].arg2 != args[0].arg2 || args[2].arg2w != args[0].arg2w) {
+                    sljit_emit_op1(compiler, SLJIT_MOV, args[2].arg2, args[2].arg2w, args[0].arg2, args[0].arg2w);
+                }
+                sljit_emit_op2(compiler, op1, args[2].arg1, args[2].arg1w, args[0].arg1, args[0].arg1w, args[1].arg1, args[1].arg1w);
+                return;
+            }
+        }
+    }
 
     if (args[0].arg1 != dst0 && args[1].arg1 != dst0) {
         ASSERT(args[0].arg1 != dst1 && args[1].arg1 != dst1
