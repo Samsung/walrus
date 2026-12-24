@@ -36,10 +36,12 @@ DEFINE_GLOBAL_TYPE_INFO(moduleTypeInfo, ModuleKind);
 
 ModuleFunction::ModuleFunction(FunctionType* functionType)
     : m_hasTryCatch(false)
+    , m_hasLoop(false)
     , m_requiredStackSize(std::max(functionType->paramStackSize(), functionType->resultStackSize()))
     , m_functionType(functionType)
 #if defined(WALRUS_ENABLE_JIT)
     , m_jitFunction(nullptr)
+    , m_jitCallCountdown(0)
 #endif
 {
 }
@@ -62,6 +64,7 @@ Module::Module(Store* store, WASMParsingResult& result)
     , m_tagTypes(std::move(result.m_tagTypes))
 #if defined(WALRUS_ENABLE_JIT)
     , m_jitModule(nullptr)
+    , m_lazyJITFlags(0)
 #endif
 {
     store->appendModule(this);

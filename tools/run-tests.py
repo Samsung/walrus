@@ -347,6 +347,13 @@ def run_jit_tests(engine):
 
     tests_total = len(xpass)
     fail_total = xpass_result
+
+    if jit or jit_no_reg_alloc:
+        os.environ['WALRUS_JIT_LAZY'] = '1'
+        fail_total += _run_wast_tests(engine, xpass, False)
+        del os.environ['WALRUS_JIT_LAZY']
+        tests_total += len(xpass)
+
     print('TOTAL: %d' % (tests_total))
     print('%sPASS : %d%s' %
           (COLOR_GREEN, tests_total - fail_total, COLOR_RESET))
