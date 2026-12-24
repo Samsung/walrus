@@ -652,11 +652,11 @@ void JITCompiler::buildVariables(uint32_t requiredStackSize)
 
         uint32_t resultCount = instr->resultCount();
 
-        if (resultCount == 0) {
-            continue;
-        }
-
         if (instr->group() != Instruction::Call) {
+            if (resultCount == 0) {
+                continue;
+            }
+
             ASSERT(resultCount == 1);
 
             const uint8_t* list = instr->getOperandDescriptor();
