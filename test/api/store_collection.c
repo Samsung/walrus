@@ -401,7 +401,6 @@ static void wasm_mutation_invalidates(wasm_store_t* store)
 {
     wasm_functype_t* ft = wasm_functype_new_0_0();
     wasm_func_t* target = wasm_func_new(store, ft, noop);
-    wasm_functype_delete(ft);
     wasm_limits_t limits = { 1, 1 };
     wasm_tabletype_t* tt = wasm_tabletype_new(wasm_valtype_new(WASM_FUNCREF), &limits);
     wasm_table_t* table = wasm_table_new(store, tt, wasm_func_as_ref(target));
@@ -414,16 +413,46 @@ static void wasm_mutation_invalidates(wasm_store_t* store)
     check(instance && !trap, "table mutator instance");
     wasm_extern_vec_t exports;
     wasm_instance_exports(instance, &exports);
+    wasm_func_t* clear = wasm_extern_as_func(exports.data[0]);
+    // The exported function keeps the instance and module alive.
+    wasm_instance_delete(instance);
+    wasm_module_delete(module);
     wasm_func_delete(target);
     size_t objects = wasm_test_store_object_count(store);
     size_t builds = wasm_test_store_graph_build_count(store);
     wasm_val_vec_t empty = WASM_EMPTY_VEC;
-    check(!wasm_func_call(wasm_extern_as_func(exports.data[0]), &empty, &empty), "wasm clears table");
+    check(!wasm_func_call(clear, &empty, &empty), "wasm clears table");
     check(wasm_test_store_graph_build_count(store) == builds + 1, "wasm/JIT mutation invalidates snapshot");
     check(wasm_test_store_object_count(store) == objects - 1, "wasm mutation collects former target before return");
+
+    // All remaining objects are now kept by API handles and fixed instance
+    // links. Repeated table writes cannot change their reachability.
+    builds = wasm_test_store_graph_build_count(store);
+    for (int i = 0; i < 3; ++i) {
+        check(!wasm_func_call(clear, &empty, &empty), "repeat table clear");
+    }
+    check(wasm_test_store_graph_build_count(store) == builds, "reuse fixed reachability across calls");
+
+    // Dropping a root reintroduces an object reachable only through a slot.
+    target = wasm_func_new(store, ft, noop);
+    check(wasm_table_set(table, 0, wasm_func_as_ref(target)), "replace table target");
+    wasm_func_delete(target);
+    check(wasm_test_store_object_count(store) == objects, "new target retained by table");
+    check(!wasm_func_call(clear, &empty, &empty), "clear replacement");
+    check(wasm_test_store_object_count(store) == objects - 1, "collect replacement after root change");
+
+    // A skipped collection must still invalidate the cached edge to a
+    // target whose last handle is released after the Wasm write.
+    target = wasm_func_new(store, ft, noop);
+    check(wasm_table_set(table, 0, wasm_func_as_ref(target)), "set rooted target");
+    builds = wasm_test_store_graph_build_count(store);
+    check(!wasm_func_call(clear, &empty, &empty), "clear rooted target");
+    check(wasm_test_store_graph_build_count(store) == builds, "skip collection for rooted target");
+    wasm_func_delete(target);
+    check(wasm_test_store_object_count(store) == objects - 1, "drop stale edge on handle release");
+
+    wasm_functype_delete(ft);
     wasm_extern_vec_delete(&exports);
-    wasm_instance_delete(instance);
-    wasm_module_delete(module);
     wasm_table_delete(table);
     check(wasm_test_store_object_count(store) == 0, "mutator cleanup");
 }
