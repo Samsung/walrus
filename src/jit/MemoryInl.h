@@ -88,8 +88,8 @@ void MemAddress::check(sljit_compiler* compiler, Operand* offsetOperand, uint64_
     ASSERT((info & Instruction::kMultiMemory) || memIndex == 0);
 
     MemoryType* memoryType = context->module->memoryType(memIndex);
-    uint64_t initialMemorySize = memoryType->initialSize() * Memory::s_memoryPageSize;
-    uint64_t maximumMemorySize = memoryType->maximumSize() * Memory::s_memoryPageSize;
+    uint64_t initialMemorySize = Memory::pagesToBytes(memoryType->initialSize());
+    uint64_t maximumMemorySize = Memory::pagesToBytes(memoryType->maximumSize());
 
     sljit_sw targetBufferOffset = context->targetBuffersStart;
     if (memIndex != 0) {
