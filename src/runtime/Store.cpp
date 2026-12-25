@@ -30,6 +30,7 @@
 #include "runtime/Tag.h"
 #include "runtime/GCArray.h"
 #include "runtime/GCException.h"
+#include "util/Optional.h"
 #include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
@@ -161,6 +162,7 @@ void Store::appendModule(Module* module)
     module->m_storeIndex = m_modules.size();
     m_modules.push_back(module);
     m_referenceGraphDirty = true;
+    m_fixedRootsCoverStore = false;
 }
 
 void Store::appendInstance(Instance* instance)
@@ -169,6 +171,7 @@ void Store::appendInstance(Instance* instance)
     instance->m_storeIndex = m_instances.size();
     m_instances.push_back(instance);
     m_referenceGraphDirty = true;
+    m_fixedRootsCoverStore = false;
 }
 
 void Store::appendExtern(Extern* ext)
@@ -177,6 +180,7 @@ void Store::appendExtern(Extern* ext)
     ext->m_storeIndex = m_externs.size();
     m_externs.push_back(ext);
     m_referenceGraphDirty = true;
+    m_fixedRootsCoverStore = false;
 }
 
 Store::CollectionScope::CollectionScope()
@@ -199,11 +203,18 @@ Store::ExecutionScope::ExecutionScope()
     if (!s_canScanStack) {
         ++s_collectionDepth;
     }
-    // Wasm can mutate any reachable GC object without going through the API.
-    // Collect when a callback requests it or the outer call returns.
+    invalidateExecutionReferences();
+}
+
+void Store::invalidateExecutionReferences()
+{
+    // Execution may mutate tables, globals and GC fields without calling
+    // the API. A later handle release must always see the current edges.
     for (Store* store : s_apiStores) {
         store->m_referenceGraphDirty = true;
-        store->m_collectionPending = true;
+        if (!store->m_fixedRootsCoverStore) {
+            store->m_collectionPending = true;
+        }
     }
 }
 
@@ -218,10 +229,7 @@ Store::ExecutionScope::~ExecutionScope()
     if (!m_previous) {
         // Drop conservative roots, including stale stack words, after execution.
         // Returned API handles already exist at this point.
-        for (Store* store : s_apiStores) {
-            store->m_referenceGraphDirty = true;
-            store->m_collectionPending = true;
-        }
+        invalidateExecutionReferences();
         collectPending();
     }
 }
@@ -322,6 +330,7 @@ void Store::removeAPIReference(const Object* object)
         if (--owned->m_apiRefCount == 0) {
             Store* store = owned->ownerStore();
             if (store->m_apiCollection) {
+                store->m_fixedRootsCoverStore = false;
                 store->m_collectionCandidates.insert(owned);
                 store->requestCollection(false);
             }
@@ -339,6 +348,40 @@ void Store::removeAPIReference(const Object* object)
                 store->requestCollection();
             }
         }
+    }
+}
+
+// These links are fixed for the lifetime of the source object. Element
+// segments, table slots, global values and GC fields can change in Wasm.
+template <typename Mark>
+static void visitFixedReferences(Object* object, const Mark& mark)
+{
+    if (object->kind() == Object::FunctionKind) {
+        Function* function = object->asFunction();
+        if (function->kind() == Function::DefinedFunctionKind) {
+            mark(function->asDefinedFunction()->instance());
+        }
+    }
+    if (object->kind() != Object::InstanceKind) {
+        return;
+    }
+    Instance* instance = object->asInstance();
+    Module* module = instance->module();
+    mark(module);
+    for (size_t i = 0; i < module->numberOfMemoryTypes(); ++i) {
+        mark(instance->memory(i));
+    }
+    for (size_t i = 0; i < module->numberOfGlobalTypes(); ++i) {
+        mark(instance->global(i));
+    }
+    for (size_t i = 0; i < module->numberOfTableTypes(); ++i) {
+        mark(instance->table(i));
+    }
+    for (size_t i = 0; i < module->numberOfFunctions(); ++i) {
+        mark(instance->function(i));
+    }
+    for (size_t i = 0; i < module->numberOfTagTypes(); ++i) {
+        mark(instance->tag(i));
     }
 }
 
@@ -383,38 +426,16 @@ void Store::traceReferences(Object* source, std::vector<StoreObject*>& targets)
         markReference(source);
     } else {
         Object* object = source;
+        visitFixedReferences(object, mark);
         switch (object->kind()) {
         case Object::InstanceKind: {
             Instance* instance = object->asInstance();
             Module* module = instance->module();
-            mark(module);
-            for (size_t i = 0; i < module->numberOfMemoryTypes(); ++i) {
-                mark(instance->memory(i));
-            }
-            for (size_t i = 0; i < module->numberOfGlobalTypes(); ++i) {
-                mark(instance->global(i));
-            }
-            for (size_t i = 0; i < module->numberOfTableTypes(); ++i) {
-                mark(instance->table(i));
-            }
-            for (size_t i = 0; i < module->numberOfFunctions(); ++i) {
-                mark(instance->function(i));
-            }
-            for (size_t i = 0; i < module->numberOfTagTypes(); ++i) {
-                mark(instance->tag(i));
-            }
             for (size_t i = 0; i < module->numberOfElemSegments(); ++i) {
                 ElementSegment* segment = instance->elementSegment(i);
                 for (size_t j = 0; j < segment->size(); ++j) {
                     markReference(segment->element(j));
                 }
-            }
-            break;
-        }
-        case Object::FunctionKind: {
-            Function* function = object->asFunction();
-            if (function->kind() == Function::DefinedFunctionKind) {
-                mark(function->asDefinedFunction()->instance());
             }
             break;
         }
@@ -618,6 +639,21 @@ void Store::rebuildReferenceGraph(std::vector<StoreObject*>& dead)
             mark(ext);
         }
     }
+
+    // Start with API handles and follow only fixed links before considering
+    // stack roots or mutable references. Reuse these marks in the full trace.
+    if (!s_executionScope) {
+        auto markOwned = [&](Optional<StoreObject*> object) {
+            if (object && object->ownerStore() == this) {
+                mark(object.value());
+            }
+        };
+        for (size_t i = 0; i < stack.size(); ++i) {
+            visitFixedReferences(stack[i], markOwned);
+        }
+    }
+    size_t fixedCount = stack.size();
+
     std::unordered_set<StoreObject*> roots;
     for (const auto& root : s_apiGCReferences) {
         std::vector<StoreObject*> targets;
@@ -673,6 +709,7 @@ void Store::rebuildReferenceGraph(std::vector<StoreObject*>& dead)
         finish(ext);
     }
     m_referenceGraphDirty = false;
+    m_fixedRootsCoverStore = !s_executionScope && fixedCount == m_referenceGraph.size();
 }
 
 void Store::eraseGraphObject(StoreObject* object)

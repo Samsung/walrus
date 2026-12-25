@@ -255,6 +255,7 @@ public:
 
 private:
     static void collectPending();
+    static void invalidateExecutionReferences();
     void collectUnreferenced();
     void rebuildReferenceGraph(std::vector<StoreObject*>& dead);
     void traceReferences(Object* object, std::vector<StoreObject*>& targets);
@@ -286,6 +287,10 @@ private:
     // API wrappers can be finalized after their store has been destroyed.
     std::shared_ptr<bool> m_apiLifetime = std::make_shared<bool>(true);
     bool m_collectionPending = false;
+    // A new object or the loss of the last API handle to a root invalidates
+    // this proof. Mutable references and conservative stack roots never
+    // contribute to it.
+    bool m_fixedRootsCoverStore = false;
 
     FunctionType* createDefinedFunctionType(DefinedFunctionType type);
 
