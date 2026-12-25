@@ -1567,7 +1567,7 @@ bool wasm_table_grow(wasm_table_t* table, wasm_table_size_t delta, wasm_ref_t* i
 own wasm_memory_t* wasm_memory_new(wasm_store_t* store, const wasm_memorytype_t* mt)
 {
     try {
-        Memory* mem = Memory::createMemory(store->get(), mt->limits.min * MEMORY_PAGE_SIZE, mt->limits.max * MEMORY_PAGE_SIZE, false, false);
+        Memory* mem = Memory::createMemory(store->get(), Memory::pagesToBytes(mt->limits.min), Memory::pagesToBytes(mt->limits.max), false, false);
         return new wasm_memory_t(mem, mt->clone());
     } catch (Exception* e) {
         e->releaseRef();
@@ -1578,7 +1578,7 @@ own wasm_memory_t* wasm_memory_new(wasm_store_t* store, const wasm_memorytype_t*
 own wasm_memory_t* wasm_shared_memory_new(wasm_store_t* store, const wasm_memorytype_t* mt)
 {
     try {
-        Memory* mem = Memory::createMemory(store->get(), mt->limits.min * MEMORY_PAGE_SIZE, mt->limits.max * MEMORY_PAGE_SIZE, true, false);
+        Memory* mem = Memory::createMemory(store->get(), Memory::pagesToBytes(mt->limits.min), Memory::pagesToBytes(mt->limits.max), true, false);
         return new wasm_memory_t(mem, mt->clone());
     } catch (Exception* e) {
         e->releaseRef();
@@ -1618,7 +1618,7 @@ wasm_memory_pages_t wasm_memory_max_size(const wasm_memory_t* mem)
 
 bool wasm_memory_grow(wasm_memory_t* mem, wasm_memory_pages_t delta)
 {
-    return mem->get()->grow(delta * MEMORY_PAGE_SIZE);
+    return mem->get()->grow(Memory::pagesToBytes(delta));
 }
 
 // Tag Types

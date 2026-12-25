@@ -37,6 +37,12 @@ public:
     static const uint64_t s_maxMemory64 = ~static_cast<uint64_t>(0);
     static const uint32_t s_maxMemory32 = ~static_cast<uint32_t>(0);
 
+    // 2^48 pages, which a 64-bit memory may declare, are 2^64 bytes.
+    static uint64_t pagesToBytes(uint64_t pages)
+    {
+        return pages <= s_maxMemory64Grow ? pages * s_memoryPageSize : s_maxMemory64;
+    }
+
     // Caching memory target for fast access.
     struct TargetBuffer {
         TargetBuffer()

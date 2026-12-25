@@ -47,7 +47,9 @@ Memory::Memory(uint64_t initialSizeInByte, uint64_t maximumSizeInByte, bool isSh
     , m_isShared(isShared)
     , m_is64(is64)
 {
-    RELEASE_ASSERT(initialSizeInByte <= std::numeric_limits<size_t>::max());
+    if (UNLIKELY(initialSizeInByte > std::numeric_limits<size_t>::max())) {
+        Trap::throwException("memory allocation failed");
+    }
 #if defined(WALRUS_USE_MMAP)
     if (m_maximumSizeInByte) {
 #ifndef WALRUS_32_MEMORY_INITIAL_MMAP_RESERVED_ADDRESS_SIZE
@@ -99,8 +101,9 @@ Memory::~Memory()
 
 bool Memory::grow(uint64_t growSizeInByte)
 {
+    const uint64_t maximumSizeInByte = std::min<uint64_t>(m_maximumSizeInByte, std::numeric_limits<size_t>::max());
     uint64_t newSizeInByte = growSizeInByte + m_sizeInByte;
-    if (newSizeInByte > m_sizeInByte && newSizeInByte <= m_maximumSizeInByte) {
+    if (newSizeInByte > m_sizeInByte && newSizeInByte <= maximumSizeInByte) {
 #if defined(WALRUS_USE_MMAP)
         if (newSizeInByte <= m_reservedSizeInByte) {
             if (UNLIKELY(mprotect(m_buffer + m_sizeInByte, growSizeInByte, (PROT_READ | PROT_WRITE)) != 0)) {
@@ -108,7 +111,8 @@ bool Memory::grow(uint64_t growSizeInByte)
             }
             m_sizeInByte = newSizeInByte;
         } else {
-            auto newReservedSizeInByte = std::min(newSizeInByte * 2, m_maximumSizeInByte);
+            // Twice the new size does not always fit in 64 bits.
+            auto newReservedSizeInByte = newSizeInByte > maximumSizeInByte / 2 ? maximumSizeInByte : newSizeInByte * 2;
             auto newBuffer = reinterpret_cast<uint8_t*>(mmap(NULL, newReservedSizeInByte, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
             if (MAP_FAILED == newBuffer) {
                 return false;
