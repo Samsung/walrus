@@ -262,7 +262,7 @@ Instance* Module::instantiate(ExecutionState& state, const ExternVector& imports
 
     // init memory
     while (memIndex < m_memoryTypes.size()) {
-        instance->m_memories[memIndex] = Memory::createMemory(m_store, Memory::pagesToBytes(m_memoryTypes[memIndex]->initialSize()), Memory::pagesToBytes(m_memoryTypes[memIndex]->maximumSize()),
+        instance->m_memories[memIndex] = Memory::createMemory(m_store, m_memoryTypes[memIndex]->initialSize(), m_memoryTypes[memIndex]->maximumSize(),
                                                               m_memoryTypes[memIndex]->isShared(), m_memoryTypes[memIndex]->is64());
         memIndex++;
     }
