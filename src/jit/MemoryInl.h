@@ -169,7 +169,7 @@ void MemAddress::check(sljit_compiler* compiler, Operand* offsetOperand, uint64_
             return;
         }
 
-        if (offset + size <= initialMemorySize) {
+        if (static_cast<uint64_t>(offset) + size <= initialMemorySize) {
             ASSERT(baseReg != 0);
             sljit_emit_op1(compiler, SLJIT_MOV_P, baseReg, 0, SLJIT_MEM1(kInstanceReg),
                            targetBufferOffset + offsetof(Memory::TargetBuffer, buffer));
