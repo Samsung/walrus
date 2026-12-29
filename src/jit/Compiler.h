@@ -601,11 +601,6 @@ struct MemoryInitArguments {
     DataSegment* data;
 };
 
-struct MemoryCopyArguments {
-    Memory* srcMemory;
-    Memory* dstMemory;
-};
-
 struct TableInitArguments {
     Table* table;
     ElementSegment* source;

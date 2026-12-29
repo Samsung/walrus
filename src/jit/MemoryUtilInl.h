@@ -50,58 +50,6 @@ static sljit_sw initMemoryM64(sljit_uw dstStart, uint32_t srcStart, uint32_t src
     return ExecutionContext::NoError;
 }
 
-static sljit_sw copyMemory(uint32_t dstStart, uint32_t srcStart, uint32_t size, MemoryCopyArguments* args)
-{
-    Memory* srcMemory = args->srcMemory;
-    Memory* dstMemory = args->dstMemory;
-
-    if (!srcMemory->checkAccess(srcStart, size) || !dstMemory->checkAccess(dstStart, size)) {
-        return ExecutionContext::OutOfBoundsMemAccessError;
-    }
-
-    srcMemory->copyMemory(dstMemory, dstStart, srcStart, size);
-    return ExecutionContext::NoError;
-}
-
-static sljit_sw copyMemoryM64(sljit_uw dstStart, sljit_uw srcStart, sljit_uw size, MemoryCopyArguments* args)
-{
-    Memory* srcMemory = args->srcMemory;
-    Memory* dstMemory = args->dstMemory;
-
-    if (!srcMemory->checkAccessM64(srcStart, size) || !dstMemory->checkAccessM64(dstStart, size)) {
-        return ExecutionContext::OutOfBoundsMemAccessError;
-    }
-
-    srcMemory->copyMemory(dstMemory, dstStart, srcStart, size);
-    return ExecutionContext::NoError;
-}
-
-static sljit_sw copyMemoryM64M32(sljit_uw dstStart, uint32_t srcStart, uint32_t size, MemoryCopyArguments* args)
-{
-    Memory* srcMemory = args->srcMemory;
-    Memory* dstMemory = args->dstMemory;
-
-    if (!srcMemory->checkAccess(srcStart, size) || !dstMemory->checkAccessM64(dstStart, size)) {
-        return ExecutionContext::OutOfBoundsMemAccessError;
-    }
-
-    srcMemory->copyMemory(dstMemory, dstStart, srcStart, size);
-    return ExecutionContext::NoError;
-}
-
-static sljit_sw copyMemoryM32M64(uint32_t dstStart, sljit_uw srcStart, uint32_t size, MemoryCopyArguments* args)
-{
-    Memory* srcMemory = args->srcMemory;
-    Memory* dstMemory = args->dstMemory;
-
-    if (!srcMemory->checkAccessM64(srcStart, size) || !dstMemory->checkAccess(dstStart, size)) {
-        return ExecutionContext::OutOfBoundsMemAccessError;
-    }
-
-    srcMemory->copyMemory(dstMemory, dstStart, srcStart, size);
-    return ExecutionContext::NoError;
-}
-
 static sljit_sw fillMemory(uint32_t start, uint32_t value, uint32_t size, Memory* memory)
 {
     if (!memory->checkAccess(start, size)) {
@@ -309,28 +257,58 @@ static void emitMemory(sljit_compiler* compiler, Instruction* instr)
         default: {
             MemoryCopy* memoryCopy = reinterpret_cast<MemoryCopy*>(instr->byteCode());
 
-            sljit_sw stackTmpStart = CompileContext::get(compiler)->stackTmpStart;
-            sljit_get_local_base(compiler, SLJIT_R3, 0, stackTmpStart);
-            sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), OffsetOfStackTmp(MemoryCopyArguments, srcMemory),
-                           SLJIT_MEM1(kInstanceReg), Instance::alignedSize() + memoryCopy->srcMemIndex() * sizeof(void*));
-            sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), OffsetOfStackTmp(MemoryCopyArguments, dstMemory),
-                           SLJIT_MEM1(kInstanceReg), Instance::alignedSize() + memoryCopy->dstMemIndex() * sizeof(void*));
+            sljit_sw dstOffset = context->targetBuffersStart + memoryCopy->dstMemIndex() * sizeof(Memory::TargetBuffer);
+            sljit_sw srcOffset = context->targetBuffersStart + memoryCopy->srcMemIndex() * sizeof(Memory::TargetBuffer);
 
-            switch (opcode) {
-            case ByteCode::MemoryCopyM64Opcode:
-                addr = GET_FUNC_ADDR(sljit_sw, copyMemoryM64);
-                break;
-            case ByteCode::MemoryCopyM64M32Opcode:
-                addr = GET_FUNC_ADDR(sljit_sw, copyMemoryM64M32);
-                break;
-            case ByteCode::MemoryCopyM32M64Opcode:
-                addr = GET_FUNC_ADDR(sljit_sw, copyMemoryM32M64);
-                break;
-            default:
-                addr = GET_FUNC_ADDR(sljit_sw, copyMemory);
-                break;
+            sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_TMP_DEST_REG, 0,
+                           SLJIT_MEM1(kInstanceReg), dstOffset + offsetof(Memory::TargetBuffer, sizeInByte));
+#if (defined SLJIT_64BIT_ARCHITECTURE && SLJIT_64BIT_ARCHITECTURE)
+            if (opcode != ByteCode::MemoryCopyM64Opcode) {
+                sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
             }
-            break;
+            if (opcode == ByteCode::MemoryCopyOpcode || opcode == ByteCode::MemoryCopyM32M64Opcode) {
+                sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R0, 0, SLJIT_R0, 0);
+            }
+#endif /* !SLJIT_64BIT_ARCHITECTURE */
+
+            sljit_emit_op2(compiler, SLJIT_SUB | SLJIT_SET_CARRY, SLJIT_TMP_DEST_REG, 0, SLJIT_TMP_DEST_REG, 0, SLJIT_R2, 0);
+            context->appendTrapJump(ExecutionContext::OutOfBoundsMemAccessError,
+                                    sljit_emit_jump(compiler, SLJIT_CARRY));
+
+#if (defined SLJIT_64BIT_ARCHITECTURE && SLJIT_64BIT_ARCHITECTURE)
+            if (opcode == ByteCode::MemoryCopyOpcode || opcode == ByteCode::MemoryCopyM64M32Opcode) {
+                sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_R1, 0);
+            }
+#endif /* !SLJIT_64BIT_ARCHITECTURE */
+
+            context->appendTrapJump(ExecutionContext::OutOfBoundsMemAccessError,
+                                    sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R0, 0, SLJIT_TMP_DEST_REG, 0));
+
+            if (dstOffset == srcOffset) {
+                context->appendTrapJump(ExecutionContext::OutOfBoundsMemAccessError,
+                                        sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R1, 0, SLJIT_TMP_DEST_REG, 0));
+
+                sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_TMP_DEST_REG, 0,
+                               SLJIT_MEM1(kInstanceReg), dstOffset + offsetof(Memory::TargetBuffer, buffer));
+                sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_TMP_DEST_REG, 0);
+                sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_TMP_DEST_REG, 0);
+            } else {
+                sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_TMP_DEST_REG, 0,
+                               SLJIT_MEM1(kInstanceReg), srcOffset + offsetof(Memory::TargetBuffer, sizeInByte));
+                sljit_emit_op2(compiler, SLJIT_SUB | SLJIT_SET_CARRY, SLJIT_TMP_DEST_REG, 0, SLJIT_TMP_DEST_REG, 0, SLJIT_R2, 0);
+                context->appendTrapJump(ExecutionContext::OutOfBoundsMemAccessError,
+                                        sljit_emit_jump(compiler, SLJIT_CARRY));
+                context->appendTrapJump(ExecutionContext::OutOfBoundsMemAccessError,
+                                        sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R1, 0, SLJIT_TMP_DEST_REG, 0));
+
+                sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0,
+                               SLJIT_MEM1(kInstanceReg), dstOffset + offsetof(Memory::TargetBuffer, buffer));
+                sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0,
+                               SLJIT_MEM1(kInstanceReg), srcOffset + offsetof(Memory::TargetBuffer, buffer));
+            }
+
+            sljit_emit_icall(compiler, SLJIT_CALL, SLJIT_ARGS3V(P, P, W), SLJIT_IMM, GET_FUNC_ADDR(sljit_sw, memmove));
+            return;
         }
         }
 
