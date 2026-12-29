@@ -2070,7 +2070,6 @@ static void compileFunction(JITCompiler* compiler)
             }
 
             instr->setRequiredRegsDescriptor(requiredInit);
-            compiler->increaseStackTmpSize(sizeof(MemoryCopyArguments));
 
             Operand* operands = instr->operands();
             operands[0] = STACK_OFFSET(memoryCopy->srcOffsets()[0]);
