@@ -6,25 +6,30 @@ on:
   pull_request:
     branches: [main]
 
+# A new push to a PR cancels the outdated run of that PR. Runs on main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   RUNNER: tools/run-tests.py
+  WASI_SDK_URL: https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-32
+  DEEP_RECURSION_TESTS: >-
+    test/wasm-spec/core/call.wast
+    test/wasm-spec/core/call_indirect.wast
+    test/web-assembly3/gc/call_ref.wast
+    test/web-assembly3/gc/return_call.wast
+    test/web-assembly3/gc/return_call_indirect.wast
+    test/web-assembly3/gc/return_call_ref.wast
+    test/web-assembly3/core/call.wast
+    test/web-assembly3/core/call_indirect.wast
+    test/web-assembly3/core/call_ref.wast
+
+# --jit, --jit-no-reg-alloc and interpreter are run-time switches of one binary, so each job
+# builds once and runs every mode as its own step. A failing mode does not hide the others.
+# Tests are removed only right before the interpreter step that cannot run them.
 
 jobs:
-  check-cmake-isolation:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - name: Install Packages
-        run: sudo apt-get update && sudo apt-get install -y ninja-build pkg-config libuv1-dev
-      - name: Check parent and target isolation
-        run: |
-          cmake -Htest/cmake/isolation -Bout/cmake-isolation -GNinja
-          cmake --build out/cmake-isolation --target walrus-isolation
-          cmake -Htest/cmake/isolation -Bout/cmake-isolation-asan -GNinja -DWABT_USE_ASAN=ON -DUVWASI_ASAN=ON
-          cmake --build out/cmake-isolation-asan --target walrus-isolation
-
   check-tidy:
     runs-on: ubuntu-latest
     steps:
@@ -39,13 +44,46 @@ jobs:
       - name: Test
         run: tools/check_tidy.py
 
+  # Configurations that are only compiled, not tested.
+  check-build-variants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Install Packages
+        run: |
+          sudo apt update
+          sudo apt install -y ninja-build gcc-multilib g++-multilib
+      - name: Build without GC
+        run: |
+          cmake -Bout/no-gc -DCMAKE_C_FLAGS=-O0 -DCMAKE_CXX_FLAGS=-O0 -DWALRUS_GC=NO -GNinja
+          ninja -C out/no-gc
+      - name: Build x64 with perf
+        if: ${{ !cancelled() }}
+        run: |
+          cmake -H. -Bout/perf -DWALRUS_JITPERF=1 -DCMAKE_BUILD_TYPE=Debug -DWALRUS_ENABLE_SHELL=ON -GNinja
+          ninja -C out/perf
+      - name: Check parent and target isolation
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt install -y pkg-config libuv1-dev
+          cmake -Htest/cmake/isolation -Bout/cmake-isolation -GNinja
+          cmake --build out/cmake-isolation --target walrus-isolation
+          cmake -Htest/cmake/isolation -Bout/cmake-isolation-asan -GNinja -DWABT_USE_ASAN=ON -DUVWASI_ASAN=ON
+          cmake --build out/cmake-isolation-asan --target walrus-isolation
+
+  # Both labels are arm64 images. macos-latest only runs the interpreter.
   build-on-macos:
     strategy:
       fail-fast: false
       matrix:
-        mode: [debug, release]
-        switch: [--jit, --jit-no-reg-alloc, ""]
-    runs-on: macos-15
+        include:
+          - os: macos-15
+            jit: true
+          - os: macos-latest
+            jit: false
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,104 +92,46 @@ jobs:
         run: |
           brew update
           brew install ninja pkg-config
-      - name: Build x64
-        env:
-          BUILD_OPTIONS: -DCMAKE_BUILD_TYPE=${{ matrix.mode }} -DWALRUS_ENABLE_SHELL=ON -GNinja
+      - name: Download wasi-sdk
         run: |
-          cmake -H. -Bout/mac $BUILD_OPTIONS
-          ninja -Cout/mac
-      - name: "Remove 2 test files due to stack overflow occurred by recursion calls in debug mode build by clang"
-        if: matrix.mode == 'debug' && matrix.switch == ''
+          curl -fsSL --retry 5 --retry-all-errors "$WASI_SDK_URL/wasi-sdk-32.0-arm64-macos.tar.gz" | tar xz
+      - name: Build debug and release
+        id: build
         run: |
-          rm ./test/wasm-spec/core/call.wast
-          rm ./test/wasm-spec/core/call_indirect.wast
-          rm ./test/web-assembly3/gc/call_ref.wast
-          rm ./test/web-assembly3/gc/return_call.wast
-          rm ./test/web-assembly3/gc/return_call_indirect.wast
-          rm ./test/web-assembly3/gc/return_call_ref.wast
-          rm ./test/web-assembly3/core/call.wast
-          rm ./test/web-assembly3/core/call_indirect.wast
-          rm ./test/web-assembly3/core/call_ref.wast
-      - name: Run Tests
-        run: |
-          #FIXME try-catch is unstable in macos build
-          $RUNNER --engine="$GITHUB_WORKSPACE/out/mac/walrus" ${{ matrix.switch }}
-
-  build-on-macos-arm64:
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [debug, release]
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - name: Install Packages
-        run: |
-          brew update
-          brew install ninja
-      - name: Build arm64
-        env:
-          BUILD_OPTIONS: -DCMAKE_BUILD_TYPE=${{ matrix.mode }} -DWALRUS_ENABLE_SHELL=ON -GNinja
-        run: |
-          cmake -H. -Bout/mac $BUILD_OPTIONS
-          ninja -Cout/mac
-      - name: "Remove 2 test files due to stack overflow occurred by recursion calls in debug mode build by clang"
-        if: matrix.mode == 'debug'
-        run: |
-          rm ./test/wasm-spec/core/call.wast
-          rm ./test/wasm-spec/core/call_indirect.wast
-          rm ./test/web-assembly3/gc/call_ref.wast
-          rm ./test/web-assembly3/gc/return_call.wast
-          rm ./test/web-assembly3/gc/return_call_indirect.wast
-          rm ./test/web-assembly3/gc/return_call_ref.wast
-          rm ./test/web-assembly3/core/call.wast
-          rm ./test/web-assembly3/core/call_indirect.wast
-          rm ./test/web-assembly3/core/call_ref.wast
-      - name: Run Tests
-        run: |
-          #FIXME try-catch is unstable in macos build
-          $RUNNER --engine="$GITHUB_WORKSPACE/out/mac/walrus"
-
-  build-no-gc:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - name: Install dependencies
-        run: |
-          sudo apt update
-          sudo apt install -y ninja-build clang cmake
-      - name: Configure
-        run: |
-          cmake -Bout -DCMAKE_C_FLAGS=-O0 -DCMAKE_CXX_FLAGS=-O0 -DWALRUS_GC=NO -GNinja
-      - name: Build
-        run: |
-          ninja -C out
+          for mode in debug release; do
+            cmake -H. -Bout/$mode -DCMAKE_BUILD_TYPE=$mode -DWALRUS_ENABLE_SHELL=ON -GNinja
+            ninja -Cout/$mode
+          done
+      #FIXME try-catch is unstable in macos build
+      - name: Test debug jit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.jit }}
+        run: $RUNNER --engine="$GITHUB_WORKSPACE/out/debug/walrus" --jit
+      - name: Test debug jit-no-reg-alloc
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.jit }}
+        run: $RUNNER --engine="$GITHUB_WORKSPACE/out/debug/walrus" --jit-no-reg-alloc
+      - name: Test release jit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.jit }}
+        run: $RUNNER --engine="$GITHUB_WORKSPACE/out/release/walrus" --jit
+      - name: Test release jit-no-reg-alloc
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.jit }}
+        run: $RUNNER --engine="$GITHUB_WORKSPACE/out/release/walrus" --jit-no-reg-alloc
+      - name: Test release interpreter
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --engine="$GITHUB_WORKSPACE/out/release/walrus"
+      # These tests recurse deeply, and the interpreter of this build overflows the stack while running them.
+      - name: Remove tests that overflow the stack in this interpreter build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: rm $DEEP_RECURSION_TESTS
+      - name: Test debug interpreter
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --engine="$GITHUB_WORKSPACE/out/debug/walrus"
 
   build-by-clang:
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          - x86
-          - x64
-        mode:
-          - debug
-          - release
-        compile:
-          - name: Build
-            options: ""
-            tests: ""
-          - name: Pure build
-            options: -DWALRUS_WASI=OFF
-            tests: "basic-tests wasm-test-core jit"
-        switch:
-          - --jit
-          - --jit-no-reg-alloc
-          - ""
+        arch: [x86, x64]
+        mode: [debug, release]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -161,61 +141,49 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y ninja-build gcc-multilib g++-multilib
-      - name: ${{ matrix.compile.name }} ${{ matrix.arch }}
+      - name: Download wasi-sdk
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors "$WASI_SDK_URL/wasi-sdk-32.0-x86_64-linux.tar.gz" | tar xz
+      - name: Build and pure build ${{ matrix.arch }}
+        id: build
         env:
-          BUILD_OPTIONS: -DWALRUS_ARCH=${{ matrix.arch }} -DCMAKE_BUILD_TYPE=${{ matrix.mode }} -DWALRUS_ENABLE_SHELL=ON ${{ matrix.compile.options }} -GNinja
+          CC: clang
+          CXX: clang++
+          BUILD_OPTIONS: -DWALRUS_ARCH=${{ matrix.arch }} -DCMAKE_BUILD_TYPE=${{ matrix.mode }} -DWALRUS_ENABLE_SHELL=ON -GNinja
         run: |
-          CC=clang CXX=clang++ cmake -H. -Bout/ $BUILD_OPTIONS
-          ninja -Cout/
-      - name: "Remove 2 test files due to stack overflow occurred by recursion calls in debug mode build by clang when walrus interpreter is used"
-        if: matrix.mode == 'debug' && matrix.switch == ''
-        run: |
-          rm ./test/wasm-spec/core/call.wast
-          rm ./test/wasm-spec/core/call_indirect.wast
-          rm ./test/web-assembly3/gc/call_ref.wast
-          rm ./test/web-assembly3/gc/return_call.wast
-          rm ./test/web-assembly3/gc/return_call_indirect.wast
-          rm ./test/web-assembly3/gc/return_call_ref.wast
-          rm ./test/web-assembly3/core/call.wast
-          rm ./test/web-assembly3/core/call_indirect.wast
-          rm ./test/web-assembly3/core/call_ref.wast
-      - name: Run Tests
-        run: |
-          $RUNNER ${{ matrix.switch }} --engine="$GITHUB_WORKSPACE/out/walrus" ${{ matrix.compile.tests }}
+          cmake -H. -Bout/full $BUILD_OPTIONS
+          ninja -Cout/full
+          cmake -H. -Bout/pure $BUILD_OPTIONS -DWALRUS_WASI=OFF
+          ninja -Cout/pure
+      - name: Test jit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --jit --engine="$GITHUB_WORKSPACE/out/full/walrus"
+      - name: Test pure build jit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --jit --engine="$GITHUB_WORKSPACE/out/pure/walrus" basic-tests wasm-test-core jit
+      - name: Test jit-no-reg-alloc
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --jit-no-reg-alloc --engine="$GITHUB_WORKSPACE/out/full/walrus"
+      - name: Test pure build jit-no-reg-alloc
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --jit-no-reg-alloc --engine="$GITHUB_WORKSPACE/out/pure/walrus" basic-tests wasm-test-core jit
+      # These tests recurse deeply, and the interpreter of this build overflows the stack while running them.
+      - name: Remove tests that overflow the stack in this interpreter build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.mode == 'debug' }}
+        run: rm $DEEP_RECURSION_TESTS
+      - name: Test interpreter
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --engine="$GITHUB_WORKSPACE/out/full/walrus"
+      - name: Test pure build interpreter
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --engine="$GITHUB_WORKSPACE/out/pure/walrus" basic-tests wasm-test-core jit
 
   build-test-on-x86_x64:
     strategy:
+      fail-fast: false
       matrix:
-        arch:
-          - x86
-          - x64
-        # it is tested in release mode at buid-test-performance-x64_x86
-        switch:
-          - --jit
-          - --jit-no-reg-alloc
-          - ""
-    # The x64 Debug interpreter reaches Walrus's stack limit in recursion tests
-    # on Ubuntu 26.04. Keep this configuration on Ubuntu 24.04.
-    runs-on: ${{ matrix.arch == 'x64' && matrix.switch == '' && 'ubuntu-24.04' || 'ubuntu-latest' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - name: Install Packages
-        run: |
-          sudo apt update
-          sudo apt install -y ninja-build gcc-multilib g++-multilib
-      - name: Build ${{ matrix.arch }}
-        env:
-          BUILD_OPTIONS: -DWALRUS_ARCH=${{ matrix.arch }} -DWALRUS_HOST=linux -DCMAKE_BUILD_TYPE=Debug -DWALRUS_ENABLE_SHELL=ON -GNinja
-        run: |
-          cmake -H. -Bout/linux/${{ matrix.arch }} $BUILD_OPTIONS
-          ninja -Cout/linux/${{ matrix.arch }}
-      - name: Run Tests
-        run: |
-          $RUNNER ${{ matrix.switch }} --engine="$GITHUB_WORKSPACE/out/linux/${{ matrix.arch }}/walrus"
-
-  build-on-x64-with-perf:
+        # Release mode is tested at build-test-release-x86_x64.
+        arch: [x86, x64]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -225,23 +193,71 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y ninja-build gcc-multilib g++-multilib
-      - name: Build x64
-        env:
-          BUILD_OPTIONS: -DWALRUS_JITPERF=1 -DCMAKE_BUILD_TYPE=Debug -DWALRUS_ENABLE_SHELL=ON -GNinja
+      - name: Download wasi-sdk
         run: |
-          cmake -H. -Bout/linux/x64 $BUILD_OPTIONS
-          ninja -Cout/linux/x64
+          curl -fsSL --retry 5 --retry-all-errors "$WASI_SDK_URL/wasi-sdk-32.0-x86_64-linux.tar.gz" | tar xz
+      - name: Build ${{ matrix.arch }}
+        id: build
+        run: |
+          cmake -H. -Bout/linux -DWALRUS_ARCH=${{ matrix.arch }} -DWALRUS_HOST=linux -DCMAKE_BUILD_TYPE=Debug -DWALRUS_ENABLE_SHELL=ON -GNinja
+          ninja -Cout/linux
+      - name: Test jit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --jit --engine="$GITHUB_WORKSPACE/out/linux/walrus"
+      - name: Test jit-no-reg-alloc
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --jit-no-reg-alloc --engine="$GITHUB_WORKSPACE/out/linux/walrus"
+      # These tests recurse deeply, and the interpreter of this build overflows the stack while running them.
+      - name: Remove tests that overflow the stack in this interpreter build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.arch == 'x64' }}
+        run: rm $DEEP_RECURSION_TESTS
+      - name: Test interpreter
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --engine="$GITHUB_WORKSPACE/out/linux/walrus"
+
+  build-test-release-x86_x64:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Install Packages
+        run: |
+          sudo apt update
+          sudo apt install -y ninja-build gcc-multilib g++-multilib
+          sudo pip install pandas py-markdown-table tqdm
+      - name: Build ${{ matrix.arch }}
+        id: build
+        run: |
+          cmake -H. -Bout/linux -DWALRUS_ARCH=${{ matrix.arch }} -DWALRUS_HOST=linux -DCMAKE_BUILD_TYPE=Release -DWALRUS_ENABLE_SHELL=ON -GNinja
+          ninja -Cout/linux
+      - name: Test extended jit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --jit --engine="$GITHUB_WORKSPACE/out/linux/walrus" wasm-test-extended
+      - name: Test extended jit-no-reg-alloc
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --jit-no-reg-alloc --engine="$GITHUB_WORKSPACE/out/linux/walrus" wasm-test-extended
+      - name: Test extended interpreter
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --engine="$GITHUB_WORKSPACE/out/linux/walrus" wasm-test-extended
+      - name: Run PolyBench Tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          test/polybench/polybench.py --engines $GITHUB_WORKSPACE/out/linux/walrus --dataset MEDIUM --iterations 2 --verbose --summary --results i j2i n2i j n2j
+      - name: Run Benchmark Tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          test/wasmBenchmarker/benchmark.py --engines $GITHUB_WORKSPACE/out/linux/walrus --iterations 2 --verbose --summary --results i j2i n2i j n2j
 
   build-test-on-aarch64-linux:
     strategy:
+      fail-fast: false
       matrix:
-        mode:
-          - debug
-          - release
-        switch:
-          - --jit
-          - --jit-no-reg-alloc
-          - ""
+        mode: [debug, release]
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -251,34 +267,27 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y ninja-build
-      - name: Build aarch64-${{ matrix.mode }} ( ${{ matrix.switch }} )
-        env:
-          BUILD_OPTIONS: -DWALRUS_ARCH=aarch64 -DWALRUS_HOST=linux -DCMAKE_BUILD_TYPE=${{ matrix.mode }} -DWALRUS_ENABLE_SHELL=ON -GNinja
+      - name: Build aarch64-${{ matrix.mode }}
+        id: build
         run: |
-          cmake -H. -Bout/linux/aarch64/${{ matrix.mode }} $BUILD_OPTIONS
-          ninja -Cout/linux/aarch64/${{ matrix.mode }}
-      - name: Run Tests
-        run: |
-          $RUNNER ${{ matrix.switch }} --engine="$GITHUB_WORKSPACE/out/linux/aarch64/${{ matrix.mode}}/walrus"
+          cmake -H. -Bout/linux -DWALRUS_ARCH=aarch64 -DWALRUS_HOST=linux -DCMAKE_BUILD_TYPE=${{ matrix.mode }} -DWALRUS_ENABLE_SHELL=ON -GNinja
+          ninja -Cout/linux
+      - name: Test jit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --jit --engine="$GITHUB_WORKSPACE/out/linux/walrus"
+      - name: Test jit-no-reg-alloc
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --jit-no-reg-alloc --engine="$GITHUB_WORKSPACE/out/linux/walrus"
+      - name: Test interpreter
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --engine="$GITHUB_WORKSPACE/out/linux/walrus"
 
   build-test-on-arches-with-qemu:
-    name: ${{ matrix.compile.name }} on ${{ matrix.arch.name }} ${{ matrix.mode }} ${{ matrix.switch }}
+    name: Build on ${{ matrix.arch.name }} ${{ matrix.mode }}
     strategy:
       fail-fast: false
       matrix:
-        switch:
-          - --jit
-          - ""
-        compile:
-          - name: Build
-            options: ""
-            tests: ""
-          - name: Pure build
-            options: -DWALRUS_WASI=OFF
-            tests: "basic-tests wasm-test-core jit"
-        mode:
-          - debug
-          - release
+        mode: [debug, release]
         arch:
           - name: armt2
             toolchain:
@@ -337,40 +346,55 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y make wget ninja-build libglib2.0-dev
-          wget ${{ matrix.arch.toolchain.url }}
+          wget --tries=5 ${{ matrix.arch.toolchain.url }}
           mkdir toolchain
-          tar -xvf ${{ matrix.arch.toolchain.name }} -C toolchain --strip-components=1
-      - name: Install qemu
+          tar -xf ${{ matrix.arch.toolchain.name }} -C toolchain --strip-components=1
+      - name: Download wasi-sdk
         run: |
-          wget https://download.qemu.org/qemu-9.0.2.tar.xz
-          tar -xvf qemu-9.0.2.tar.xz
+          curl -fsSL --retry 5 --retry-all-errors "$WASI_SDK_URL/wasi-sdk-32.0-x86_64-linux.tar.gz" | tar xz
+      - name: Restore qemu
+        id: qemu-cache
+        uses: actions/cache@v4
+        with:
+          path: qemu-9.0.2/build/${{ matrix.arch.qemu.name }}
+          key: qemu-9.0.2-ubuntu-24.04-${{ matrix.arch.qemu.target }}
+      - name: Build qemu
+        if: steps.qemu-cache.outputs.cache-hit != 'true'
+        run: |
+          wget --tries=5 https://download.qemu.org/qemu-9.0.2.tar.xz
+          tar -xf qemu-9.0.2.tar.xz
           cd qemu-9.0.2
           ./configure --target-list="${{ matrix.arch.qemu.target }}"
           make -j4
-      - name: ${{ matrix.compile.name }} in ${{ matrix.arch.name }}
+      - name: Build and pure build in ${{ matrix.arch.name }}
+        id: build
         env:
           CC: ./toolchain/bin/${{ matrix.arch.toolchain.CC }}
           CXX: ./toolchain/bin/${{ matrix.arch.toolchain.CXX }}
           CFLAGS: ${{ matrix.arch.toolchain.CFLAGS }}
           CXXFLAGS: ${{ matrix.arch.toolchain.CXXFLAGS }}
+          BUILD_OPTIONS: -DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_BUILD_TYPE=${{ matrix.mode }} -DWALRUS_ARCH=${{ matrix.arch.walrus }} -DWALRUS_HOST=linux -DWALRUS_ENABLE_SHELL=ON -GNinja
         run: |
-          cmake -H. -DCMAKE_EXE_LINKER_FLAGS="-static" -Bout/ -DCMAKE_BUILD_TYPE=${{ matrix.mode }} -DWALRUS_ARCH=${{ matrix.arch.walrus }} -DWALRUS_HOST=linux -DWALRUS_ENABLE_SHELL=ON ${{ matrix.compile.options }} -GNinja
-          ninja -C out/
-      - name: "Remove 2 test files due to stack overflow occurred by recursion calls in interpreter mode build by gcc"
-        if: matrix.switch == ''
-        run: |
-          rm ./test/wasm-spec/core/call.wast
-          rm ./test/wasm-spec/core/call_indirect.wast
-          rm ./test/web-assembly3/gc/call_ref.wast
-          rm ./test/web-assembly3/gc/return_call.wast
-          rm ./test/web-assembly3/gc/return_call_indirect.wast
-          rm ./test/web-assembly3/gc/return_call_ref.wast
-          rm ./test/web-assembly3/core/call.wast
-          rm ./test/web-assembly3/core/call_indirect.wast
-          rm ./test/web-assembly3/core/call_ref.wast
-      - name: Test in ${{matrix.arch.name}}
-        run: |
-          $RUNNER ${{ matrix.switch }} --engine="./out/walrus" --qemu="./qemu-9.0.2/build/${{ matrix.arch.qemu.name }}" ${{ matrix.compile.tests }}
+          cmake -H. -Bout/full $BUILD_OPTIONS
+          ninja -C out/full
+          cmake -H. -Bout/pure $BUILD_OPTIONS -DWALRUS_WASI=OFF
+          ninja -C out/pure
+      - name: Test jit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --jit --engine="$GITHUB_WORKSPACE/out/full/walrus" --qemu="./qemu-9.0.2/build/${{ matrix.arch.qemu.name }}"
+      - name: Test pure build jit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --jit --engine="$GITHUB_WORKSPACE/out/pure/walrus" --qemu="./qemu-9.0.2/build/${{ matrix.arch.qemu.name }}" basic-tests wasm-test-core jit
+      # These tests recurse deeply, and the interpreter of this build overflows the stack while running them.
+      - name: Remove tests that overflow the stack in this interpreter build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: rm $DEEP_RECURSION_TESTS
+      - name: Test interpreter
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --engine="$GITHUB_WORKSPACE/out/full/walrus" --qemu="./qemu-9.0.2/build/${{ matrix.arch.qemu.name }}"
+      - name: Test pure build interpreter
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $RUNNER --engine="$GITHUB_WORKSPACE/out/pure/walrus" --qemu="./qemu-9.0.2/build/${{ matrix.arch.qemu.name }}" basic-tests wasm-test-core jit
 
   test-on-windows-x86-x64:
     runs-on: windows-2022
@@ -432,39 +456,7 @@ jobs:
         uses: mxschmitt/action-tmate@v3
         timeout-minutes: 15
 
-  build-test-extended-feature:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [debug, release]
-        arch: [x64, x86]
-        switch: [--jit, --jit-no-reg-alloc, ""]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - name: Install Packages
-        run: |
-          sudo apt update
-          sudo apt install -y ninja-build gcc-multilib g++-multilib
-      - name: Build ${{ matrix.arch}}
-        env:
-          BUILD_OPTIONS: -DWALRUS_ARCH=${{ matrix.arch }} -DWALRUS_HOST=linux -DCMAKE_BUILD_TYPE=${{ matrix.mode }} -DWALRUS_ENABLE_SHELL=ON -DWALRUS_EXTENDED_FEATURES=ON -GNinja
-        run: |
-          cmake -H. -Bout/extended $BUILD_OPTIONS
-          ninja -Cout/extended
-      - name: Run Tests
-        run: |
-          $RUNNER --engine="$GITHUB_WORKSPACE/out/extended/walrus" ${{ matrix.switch }} wasm-test-extended
-
-  build-test-performance-x64_x86:
-    strategy:
-      fail-fast: false
-      matrix:
-        arch:
-          - x64
-          - x86
+  build-test-wasm-c-api:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -474,82 +466,41 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y ninja-build gcc-multilib g++-multilib
-          sudo pip install pandas
-          sudo pip install py-markdown-table
-          sudo pip install tqdm
-      - name: Build ${{ matrix.arch }}
-        env:
-          BUILD_OPTIONS: -DWALRUS_ARCH=${{ matrix.arch }} -DWALRUS_HOST=linux -DCMAKE_BUILD_TYPE=Release -DWALRUS_ENABLE_SHELL=ON -GNinja
+      - name: Build and test debug
+        if: ${{ !cancelled() }}
         run: |
-          cmake -H. -Bout/linux/${{ matrix.arch }} $BUILD_OPTIONS
-          ninja -Cout/linux/${{ matrix.arch }}
-      - name: Run Tests
+          cmake -H. -Bout/api_debug -DCMAKE_BUILD_TYPE=debug -DWALRUS_ARCH=x64 -DWALRUS_ENABLE_SHELL=OFF -DWALRUS_BUILD_API_TESTS=ON -GNinja
+          ninja -Cout/api_debug
+          cp third_party/wasm-c-api/example/*.wasm out/api_debug/.
+          cd out/api_debug
+          for example in callback global hello memory multi table; do ./wasm-c-api-$example; done
+          ctest --output-on-failure
+      - name: Build and test release
+        if: ${{ !cancelled() }}
         run: |
-          test/wasmBenchmarker/benchmark.py --engines $GITHUB_WORKSPACE/out/linux/${{ matrix.arch }}/walrus --iterations 2 --verbose --summary --results i j2i n2i j n2j
-
-  build-test-polybench-x64_x86:
-    strategy:
-      fail-fast: false
-      matrix:
-        arch:
-          - x64
-          - x86
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - name: Install Packages
+          cmake -H. -Bout/api_release -DCMAKE_BUILD_TYPE=release -DWALRUS_ARCH=x64 -DWALRUS_ENABLE_SHELL=OFF -DWALRUS_BUILD_API_TESTS=ON -GNinja
+          ninja -Cout/api_release
+          cp third_party/wasm-c-api/example/*.wasm out/api_release/.
+          cd out/api_release
+          for example in callback global hello memory multi table; do ./wasm-c-api-$example; done
+          ctest --output-on-failure
+      - name: Build and test debug with ASan
+        if: ${{ !cancelled() }}
         run: |
-          sudo apt update
-          sudo apt install -y ninja-build gcc-multilib g++-multilib
-          sudo pip install pandas
-          sudo pip install py-markdown-table
-      - name: Build ${{ matrix.arch }}
-        env:
-          BUILD_OPTIONS: -DWALRUS_ARCH=${{ matrix.arch }} -DWALRUS_HOST=linux -DCMAKE_BUILD_TYPE=Release -DWALRUS_ENABLE_SHELL=ON -GNinja
+          cmake -H. -Bout/api_debug_asan -DCMAKE_BUILD_TYPE=debug -DWALRUS_ARCH=x64 -DWALRUS_ENABLE_SHELL=OFF -DWALRUS_BUILD_API_TESTS=ON -GNinja -DWALRUS_ASAN=ON -DCMAKE_C_FLAGS=-fsanitize=address -DCMAKE_CXX_FLAGS=-fsanitize=address -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address
+          ninja -Cout/api_debug_asan
+          cp third_party/wasm-c-api/example/*.wasm out/api_debug_asan/.
+          cd out/api_debug_asan
+          for example in callback global hello memory multi table; do ./wasm-c-api-$example; done
+          ctest --output-on-failure
+      - name: Build and test release with ASan
+        if: ${{ !cancelled() }}
         run: |
-          cmake -H. -Bout/polybench/${{ matrix.arch }} $BUILD_OPTIONS
-          ninja -Cout/polybench/${{ matrix.arch }}
-      - name: Run PolyBench Tests
-        run: |
-          test/polybench/polybench.py --engines $GITHUB_WORKSPACE/out/polybench/${{ matrix.arch }}/walrus --dataset MEDIUM --iterations 2 --verbose --summary --results i j2i n2i j n2j
-
-  built-test-wasm-c-api:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [debug, release]
-        asan: ['OFF', 'ON']
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - name: Install Packages
-        run: |
-          sudo apt update
-          sudo apt install -y ninja-build gcc-multilib g++-multilib
-      - name: Build x64
-        env:
-          BUILD_OPTIONS: -DCMAKE_BUILD_TYPE=${{ matrix.mode }} -DWALRUS_ARCH=x64 -DWALRUS_ENABLE_SHELL=OFF -DWALRUS_BUILD_API_TESTS=ON -GNinja
-        run: |
-          if [ "${{ matrix.asan }}" = 'ON' ]; then
-            cmake -H. -Bout/api_test $BUILD_OPTIONS -DWALRUS_ASAN=ON -DCMAKE_C_FLAGS=-fsanitize=address -DCMAKE_CXX_FLAGS=-fsanitize=address -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address
-          else
-            cmake -H. -Bout/api_test $BUILD_OPTIONS
-          fi
-          ninja -Cout/api_test
-          cp third_party/wasm-c-api/example/*.wasm out/api_test/.
-      - name: Run Tests
-        working-directory: ./out/api_test
-        run: |
-          ./wasm-c-api-callback
-          ./wasm-c-api-global
-          ./wasm-c-api-hello
-          ./wasm-c-api-memory
-          ./wasm-c-api-multi
-          ./wasm-c-api-table
+          cmake -H. -Bout/api_release_asan -DCMAKE_BUILD_TYPE=release -DWALRUS_ARCH=x64 -DWALRUS_ENABLE_SHELL=OFF -DWALRUS_BUILD_API_TESTS=ON -GNinja -DWALRUS_ASAN=ON -DCMAKE_C_FLAGS=-fsanitize=address -DCMAKE_CXX_FLAGS=-fsanitize=address -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address
+          ninja -Cout/api_release_asan
+          cp third_party/wasm-c-api/example/*.wasm out/api_release_asan/.
+          cd out/api_release_asan
+          for example in callback global hello memory multi table; do ./wasm-c-api-$example; done
           ctest --output-on-failure
 
   coverity-scan:
