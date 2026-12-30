@@ -327,10 +327,15 @@ static void emitMemory(sljit_compiler* compiler, Instruction* instr)
         JITArg arg;
         if (opcode == ByteCode::MemoryGrowOpcode) {
             arg.set(params);
+            MOVE_TO_REG(compiler, SLJIT_MOV, SLJIT_R0, arg.arg, arg.argw);
         } else {
-            memoryParamToArg(compiler, context, params + 0, &arg);
+            JITArgPair argPair(params);
+
+            // Growing by 2^32 - 1 pages always fails, as does growing by more.
+            sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, argPair.arg2, argPair.arg2w, SLJIT_IMM, 0);
+            MOVE_TO_REG(compiler, SLJIT_MOV, SLJIT_R0, argPair.arg1, argPair.arg1w);
+            sljit_emit_select(compiler, SLJIT_NOT_ZERO, SLJIT_R0, SLJIT_IMM, -1, SLJIT_R0);
         }
-        MOVE_TO_REG(compiler, SLJIT_MOV, SLJIT_R0, arg.arg, arg.argw);
 #else /* !SLJIT_32BIT_ARCHITECTURE */
         JITArg arg(params);
         sljit_s32 movOpcode = (opcode == ByteCode::MemoryGrowOpcode) ? SLJIT_MOV32 : SLJIT_MOV;
