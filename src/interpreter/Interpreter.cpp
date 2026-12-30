@@ -31,6 +31,9 @@
 #include "runtime/Module.h"
 #include "runtime/Trap.h"
 #include "runtime/Tag.h"
+#if defined(WALRUS_PROFILER)
+#include "runtime/Profiler.h"
+#endif
 #include "util/MathOperation.h"
 
 #if defined(WALRUS_ENABLE_COMPUTED_GOTO) && !defined(WALRUS_64) && !defined(WALRUS_COMPUTED_GOTO_INTERPRETER_INIT_WITH_NULL)
@@ -1355,6 +1358,7 @@ ByteCodeStackOffset* Interpreter::interpret(ExecutionState& state,
         V old;                                                                                   \
         if (expectValue > std::numeric_limits<V>::max()) {                                       \
             memories[0]->atomicLoad(state, offset, code->offset(), &old);                        \
+            PROFILE(memories[0]->recordAccess(offset + code->offset(), Memory::WriteAccess));    \
         } else {                                                                                 \
             V expect = static_cast<V>(expectValue);                                              \
             memories[0]->atomicRmwCmpxchg(state, offset, code->offset(), expect, replace, &old); \
@@ -1374,6 +1378,7 @@ ByteCodeStackOffset* Interpreter::interpret(ExecutionState& state,
         V old;                                                                                      \
         if (expectValue > std::numeric_limits<V>::max()) {                                          \
             memories[0]->atomicLoadM64(state, offset, code->offset(), &old);                        \
+            PROFILE(memories[0]->recordAccess(offset + code->offset(), Memory::WriteAccess));       \
         } else {                                                                                    \
             V expect = static_cast<V>(expectValue);                                                 \
             memories[0]->atomicRmwCmpxchgM64(state, offset, code->offset(), expect, replace, &old); \
@@ -1393,6 +1398,7 @@ ByteCodeStackOffset* Interpreter::interpret(ExecutionState& state,
         V old;                                                                                                  \
         if (expectValue > std::numeric_limits<V>::max()) {                                                      \
             memories[code->memIndex()]->atomicLoad(state, offset, code->offset(), &old);                        \
+            PROFILE(memories[code->memIndex()]->recordAccess(offset + code->offset(), Memory::WriteAccess));    \
         } else {                                                                                                \
             V expect = static_cast<V>(expectValue);                                                             \
             memories[code->memIndex()]->atomicRmwCmpxchg(state, offset, code->offset(), expect, replace, &old); \
@@ -1412,6 +1418,7 @@ ByteCodeStackOffset* Interpreter::interpret(ExecutionState& state,
         V old;                                                                                                     \
         if (expectValue > std::numeric_limits<V>::max()) {                                                         \
             memories[code->memIndex()]->atomicLoadM64(state, offset, code->offset(), &old);                        \
+            PROFILE(memories[code->memIndex()]->recordAccess(offset + code->offset(), Memory::WriteAccess));       \
         } else {                                                                                                   \
             V expect = static_cast<V>(expectValue);                                                                \
             memories[code->memIndex()]->atomicRmwCmpxchgM64(state, offset, code->offset(), expect, replace, &old); \
@@ -3171,6 +3178,16 @@ NextInstruction:
         NEXT_INSTRUCTION();
     }
 #endif /* !NDEBUG */
+
+#if defined(WALRUS_PROFILER)
+    DEFINE_OPCODE(ProfileBlock)
+    {
+        ProfileBlock* code = (ProfileBlock*)programCounter;
+        Profiler::instance().countBlock(state, code->slot(), code->length());
+        ADD_PROGRAM_COUNTER(ProfileBlock);
+        NEXT_INSTRUCTION();
+    }
+#endif
 
     DEFINE_OPCODE(End)
     {
