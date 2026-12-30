@@ -3183,7 +3183,7 @@ NextInstruction:
     DEFINE_OPCODE(ProfileBlock)
     {
         ProfileBlock* code = (ProfileBlock*)programCounter;
-        Profiler::instance().countBlock(code->slot(), code->length());
+        Profiler::instance().countBlock(state, code->slot(), code->length());
         ADD_PROGRAM_COUNTER(ProfileBlock);
         NEXT_INSTRUCTION();
     }
