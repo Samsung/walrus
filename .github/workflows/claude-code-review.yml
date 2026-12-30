@@ -13,8 +13,9 @@
 #
 # Three jobs:
 #   - gate   : decides whether to review, and which PR/commit.
-#   - review : runs Claude with read-only tools and a read-only GITHUB_TOKEN. Claude returns
-#              its findings as structured output; a plain shell step validates them.
+#   - review : runs the Claude Code CLI with read-only tools and a read-only GITHUB_TOKEN.
+#              Claude returns its findings as structured output; a plain shell step
+#              validates them.
 #   - post   : the only job with write access. It does not run Claude; it posts the
 #              validated findings.
 #
@@ -24,21 +25,22 @@
 #      through `env:`, never through ${{ }} inside `run:`.
 #   3. Trust comes from the CI gate: a review runs only for the exact commit whose CI
 #      succeeded, and CI runs for outside contributors are subject to the repository's
-#      fork-PR approval setting. The action's own write-access check is therefore disabled
-#      (allowed_non_write_users), which requires the job-scoped GITHUB_TOKEN.
+#      fork-PR approval setting.
 #   4. Claude never fetches PR content itself. A preparation step snapshots the diff of the
 #      CI-approved commit and only this workflow's own earlier comments (identified by
 #      REVIEW_MARKER) into .claude-review/. Comments by other GitHub users (anyone can
 #      comment on a public PR) are never shown to Claude.
 #   5. Claude gets file reads inside the workspace and nothing else: no Bash, no GitHub
-#      access, no system paths. It cannot post anything; it only returns structured output.
+#      access, no system paths (the CLI's restricted mode, an explicit tool list, and a deny
+#      list behind them). It cannot post anything; it only returns structured output.
 #   6. Write access lives only in the `post` job, which never runs Claude. Inline comments
 #      are posted only on lines inside the PR's changed hunks, and their number and size
 #      are capped.
 #   7. Blast radius is bounded by credentials: each GITHUB_TOKEN expires with its job and is
 #      limited to the permissions below; the Anthropic token is a short-lived WIF token in
 #      a workspace with its own spend limit. Keep both that way.
-#   8. Third-party actions are pinned to full commit SHAs. Update them deliberately.
+#   8. Third-party actions are pinned to full commit SHAs and the Claude Code CLI to an
+#      exact version and checksum. Update them deliberately.
 #
 # This file takes effect only after it is merged into the default branch.
 
@@ -181,25 +183,31 @@ jobs:
           echo "skip=false" >> "$GITHUB_OUTPUT"
           wc -l .claude-review/*
 
+      # Claude Code is run directly with `claude -p`, not through anthropics/claude-code-action.
+      # The review uses none of the action's GitHub integration (the `post` job posts), and
+      # the API refuses runs started by the action with "Credit balance is too low" when the
+      # organization holds only the monthly API credits of a Claude plan: those credits do
+      # not cover what Anthropic bills as Claude Code usage, which includes the action.
       - name: Claude review
         id: claude
         if: steps.prepare.outputs.skip == 'false'
-        uses: anthropics/claude-code-action@97c53473391bff1901034d4b454b5bac7ab7a029 # v1.0.239
-        with:
+        env:
+          # Exact CLI version and the SHA-256 of its binary (the `claude` file inside the npm
+          # package @anthropic-ai/claude-code-linux-x64). Update both together, deliberately.
+          CLAUDE_CODE_VERSION: "2.1.352"
+          CLAUDE_CODE_SHA256: "8bc94a846d365351c589c3e249b3c15de0f4fa7b17e32b903ad137d9cfdfa2fa"
+          DISABLE_AUTOUPDATER: "1"
           # Workload Identity Federation identifiers (not secrets) from repository variables.
-          # Do NOT also set anthropic_api_key: a static key would take precedence over federation.
-          anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          anthropic_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
-          anthropic_service_account_id: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
-          anthropic_workspace_id: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
-
-          # Contributors without write access are allowed; the CI approval gate decides who
-          # gets reviewed. allowed_non_write_users only works with github_token, which in this
-          # job is read-only. Never replace this with a personal access token.
-          allowed_non_write_users: "*"
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-
-          prompt: |
+          # Do NOT also set ANTHROPIC_API_KEY: a static key would take precedence over federation.
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          # Second line of defense behind --restricted, which already confines file reads to
+          # the workspace. The runner's temp directory is added to this list in the script.
+          DISALLOWED_TOOLS: "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Read(//proc/**),Read(//sys/**),Read(//dev/**),Read(//etc/**),Read(//tmp/**),Read(//home/runner/.config/**)"
+          SCHEMA: '{"type":"object","properties":{"summary":{"type":"string"},"comments":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"body":{"type":"string"}},"required":["path","line","body"],"additionalProperties":false}}},"required":["summary","comments"],"additionalProperties":false}'
+          PROMPT: |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ needs.gate.outputs.pr }}
             HEAD COMMIT: ${{ needs.gate.outputs.sha }}
@@ -254,13 +262,77 @@ jobs:
             - Your number of turns is limited: call StructuredOutput before running out,
               rather than exploring further.
             - Write everything in English.
+        run: |
+          set -euo pipefail
+          umask 077
 
-          claude_args: |
-            --model claude-sonnet-5-5
-            --max-turns 25
-            --allowedTools "Read,Grep,Glob"
-            --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Read(//proc/**),Read(//sys/**),Read(//dev/**),Read(//etc/**),Read(//tmp/**),Read(//home/runner/work/_temp/**),Read(//home/runner/.config/**)"
-            --json-schema '{"type":"object","properties":{"summary":{"type":"string"},"comments":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"body":{"type":"string"}},"required":["path","line","body"],"additionalProperties":false}}},"required":["summary","comments"],"additionalProperties":false}'
+          # The runner puts the job's token in every step's environment as
+          # ACTIONS_ID_TOKEN_REQUEST_TOKEN. Only fetch_identity_token below needs it, so
+          # npm and Claude are started without it.
+          without_job_token() {
+            env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL "$@"
+          }
+
+          # Install the CLI before any Anthropic credential exists. The platform package
+          # holds only the binary: no dependencies, and no install script is run.
+          CLI_DIR="$RUNNER_TEMP/claude-code"
+          without_job_token npm install --silent --no-audit --no-fund --ignore-scripts \
+            --prefix "$CLI_DIR" "@anthropic-ai/claude-code-linux-x64@$CLAUDE_CODE_VERSION"
+          CLAUDE="$CLI_DIR/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
+          echo "$CLAUDE_CODE_SHA256  $CLAUDE" | sha256sum -c --quiet -
+
+          # GitHub OIDC token for the federation exchange. It can be exchanged once and
+          # lives about 5 minutes, and the CLI rereads the file each time it renews its
+          # access token, so a background loop keeps the file fresh.
+          WIF_DIR="$RUNNER_TEMP/claude-wif"
+          mkdir -p "$WIF_DIR"
+          export ANTHROPIC_IDENTITY_TOKEN_FILE="$WIF_DIR/identity-token"
+          fetch_identity_token() {
+            curl -sSf --retry 3 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+                "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" \
+              | jq -er .value > "$ANTHROPIC_IDENTITY_TOKEN_FILE.new" \
+              && mv "$ANTHROPIC_IDENTITY_TOKEN_FILE.new" "$ANTHROPIC_IDENTITY_TOKEN_FILE"
+          }
+          fetch_identity_token
+          ( while sleep 240; do fetch_identity_token || true; done ) > /dev/null 2>&1 &
+          REFRESH_PID=$!
+          trap 'pkill -P "$REFRESH_PID" 2>/dev/null || true; kill "$REFRESH_PID" 2>/dev/null || true; rm -rf "$WIF_DIR"' EXIT
+
+          # --restricted confines Read/Grep/Glob to the workspace (symlinks that lead out of
+          # it included) and ignores settings files; --tools leaves no other built-in tool;
+          # --safe-mode and --strict-mcp-config turn off hooks, skills, CLAUDE.md and MCP
+          # servers that the checked-out tree could otherwise define.
+          OUT="$RUNNER_TEMP/claude-result.json"
+          ERR="$RUNNER_TEMP/claude-stderr.log"
+          without_job_token "$CLAUDE" -p "$PROMPT" \
+            --model claude-opus-5-6 \
+            --max-turns 60 \
+            --max-budget-usd 2 \
+            --restricted --safe-mode --strict-mcp-config \
+            --tools "Read,Grep,Glob" \
+            --allowedTools "Read,Grep,Glob" \
+            --disallowedTools "$DISALLOWED_TOOLS,Read(/$RUNNER_TEMP/**)" \
+            --json-schema "$SCHEMA" \
+            --output-format json < /dev/null > "$OUT" 2> "$ERR" || true
+
+          # Report why a run failed (API error, turn limit, no structured output). Only the
+          # run's status and error text are printed, never the model's output.
+          if ! jq -e '.type == "result" and .subtype == "success" and .is_error == false
+                      and (.structured_output | type) == "object"' "$OUT" > /dev/null 2>&1; then
+            echo "::error::Claude did not return a review"
+            jq -r '"subtype=\(.subtype) is_error=\(.is_error) num_turns=\(.num_turns) api_error_status=\(.api_error_status // "n/a")",
+                   (if .is_error == true and ((.result // "") | tostring | length) > 0
+                    then "error: \(.result | tostring | .[0:1000])" else empty end),
+                   ((.errors // [])[] | "error: \(tostring | .[0:1000])"),
+                   (if .is_error == false and .structured_output == null
+                    then "error: the run ended without structured output" else empty end)' "$OUT" 2> /dev/null \
+              || echo "The CLI printed no result."
+            tail -n 20 "$ERR" || true
+            exit 1
+          fi
+
+          jq -r '"Review finished: turns=\(.num_turns) cost_usd=\(.total_cost_usd)"' "$OUT"
+          printf 'structured_output=%s\n' "$(jq -c .structured_output "$OUT")" >> "$GITHUB_OUTPUT"
 
       # Claude's output is untrusted: keep only inline comments on lines inside the diff's
       # changed hunks, and cap their number and size. No token is used here.
@@ -271,6 +343,13 @@ jobs:
           RESULT: ${{ steps.claude.outputs.structured_output }}
         run: |
           set -euo pipefail
+
+          # The review is posted publicly. Should a credential ever reach Claude's output
+          # despite the read restrictions, stop here instead of posting it.
+          if grep -Eq 'sk-ant-[A-Za-z0-9_-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}' <<<"$RESULT"; then
+            echo "::error::The review contains text shaped like a credential; not posting it."
+            exit 1
+          fi
 
           # Every "path<TAB>line" that can carry a RIGHT-side review comment: added and
           # context lines inside a hunk, numbered as in the new file.
