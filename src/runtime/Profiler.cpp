@@ -19,6 +19,7 @@
 
 #include "Walrus.h"
 #include "runtime/Profiler.h"
+#include "runtime/Memory.h"
 #include "interpreter/ByteCode.h"
 
 #include <algorithm>
@@ -47,6 +48,43 @@ static uint64_t environmentValue(const char* name, uint64_t defaultValue)
     }
     uint64_t result = strtoull(value, nullptr, 10);
     return result != 0 ? result : defaultValue;
+}
+
+static uint32_t environmentFeatures(const char* name)
+{
+    const char* value = getenv(name);
+    if (value == nullptr || *value == '\0') {
+        return Profiler::AllFeatures;
+    }
+
+    static const struct {
+        const char* m_name;
+        uint32_t m_feature;
+    } names[] = {
+        { "block", 0 },
+        { "memory", Profiler::MemoryFeature },
+    };
+
+    uint32_t features = 0;
+    while (*value != '\0') {
+        size_t length = strcspn(value, ",");
+        size_t i = 0;
+        while (i < sizeof(names) / sizeof(names[0]) && (strlen(names[i].m_name) != length || strncmp(names[i].m_name, value, length) != 0)) {
+            i++;
+        }
+
+        if (i == sizeof(names) / sizeof(names[0])) {
+            fprintf(stderr, "walrus profiler: %s must be a comma separated list of block, memory\n", name);
+            abort();
+        }
+
+        features |= names[i].m_feature;
+        value += length;
+        if (*value == ',') {
+            value++;
+        }
+    }
+    return features;
 }
 
 template <typename F>
@@ -98,8 +136,14 @@ Profiler::Profiler()
     , m_budgetStart(0)
     , m_interval(0)
     , m_periodLeft(0)
+    , m_phase(IdlePhase)
     , m_random(0x9E3779B97F4A7C15ull)
+    , m_memoryWindows(environmentValue("WALRUS_PROFILE_MEMORY_WINDOWS", 4))
+    , m_windowsLeft(0)
     , m_lastSlot(NoSlot)
+    , m_pageShift(environmentValue("WALRUS_PROFILE_PAGE_SHIFT", 12))
+    , m_features(environmentFeatures("WALRUS_PROFILE_FEATURES"))
+    , m_memoryCount(0)
     , m_blockCount(0)
     , m_sampleCount(0)
     , m_committedFunctions(0)
@@ -116,8 +160,19 @@ Profiler::Profiler()
 
     m_interval = static_cast<intptr_t>(interval);
 
+    if (m_memoryWindows > 1024) {
+        fprintf(stderr, "walrus profiler: WALRUS_PROFILE_MEMORY_WINDOWS must be in [1, 1024]\n");
+        abort();
+    }
+
+    if (m_pageShift > 24) {
+        fprintf(stderr, "walrus profiler: WALRUS_PROFILE_PAGE_SHIFT must be in [1, 24]\n");
+        abort();
+    }
+
     const char* path = getenv("WALRUS_PROFILE");
     if (path == nullptr || *path == '\0') {
+        m_features = 0;
         return;
     }
 
@@ -127,6 +182,8 @@ Profiler::Profiler()
     fwrite(kProfileMagic, 1, sizeof(kProfileMagic), m_output);
     writeVarint(kProfileFormatVersion);
     writeVarint(m_interval);
+    writeVarint(m_pageShift);
+    writeVarint(m_features);
     writeRecord(kProfileHeaderRecord);
 
     m_periodLeft = sampleLength();
@@ -216,6 +273,24 @@ void Profiler::discardModule()
     m_blockCount = m_committedBlocks;
 }
 
+uint32_t Profiler::addMemory(Memory* memory)
+{
+    if (!hasFeature(MemoryFeature)) {
+        return 0;
+    }
+
+    m_memories.push_back(memory);
+    return m_memoryCount++;
+}
+
+void Profiler::retireMemory(Memory* memory)
+{
+    auto it = std::find(m_memories.begin(), m_memories.end(), memory);
+    if (it != m_memories.end()) {
+        m_memories.erase(it);
+    }
+}
+
 uint64_t Profiler::nextRandom()
 {
     m_random ^= m_random << 13;
@@ -251,6 +326,68 @@ void Profiler::completeSample()
     }
 }
 
+void Profiler::openWindow(uint32_t slot)
+{
+    for (Memory* memory : m_memories) {
+        memory->clearAccessPatterns();
+    }
+
+    m_memorySample[0]++;
+    m_memorySample.push_back(slot == NoSlot ? 0 : static_cast<uint64_t>(slot) + 1);
+    m_phase = WindowPhase;
+    setBudget(1);
+}
+
+void Profiler::takeWindow()
+{
+    size_t countIndex = m_memorySample.size();
+    m_memorySample.push_back(0);
+
+    for (Memory* memory : m_memories) {
+        size_t start = m_memorySample.size();
+        m_memorySample.push_back(memory->profileId());
+        m_memorySample.push_back(0);
+        memory->takeAccessPatterns(m_memorySample, m_pageShift);
+
+        size_t count = m_memorySample.size() - start - 2;
+        if (count == 0) {
+            m_memorySample.resize(start);
+        } else {
+            m_memorySample[start + 1] = count;
+            m_memorySample[countIndex]++;
+        }
+    }
+}
+
+void Profiler::finishMemorySample()
+{
+    for (uint64_t value : m_memorySample) {
+        writeVarint(value);
+    }
+    m_memorySample.clear();
+    m_phase = IdlePhase;
+    completeSample();
+}
+
+void Profiler::closeWindow()
+{
+    takeWindow();
+
+    m_windowsLeft--;
+    if (m_windowsLeft > 0) {
+        int64_t span = 2 * m_periodLeft / (m_windowsLeft + 1);
+        if (span < 1) {
+            span = 1;
+        }
+        m_phase = GapPhase;
+        setBudget(1 + static_cast<int64_t>(nextRandom() % static_cast<uint64_t>(span)));
+        return;
+    }
+
+    finishMemorySample();
+    setBudget(m_periodLeft);
+}
+
 void Profiler::tickFromJIT()
 {
     instance().tick();
@@ -259,10 +396,29 @@ void Profiler::tickFromJIT()
 void Profiler::tick()
 {
     m_periodLeft -= m_budgetStart - m_budget;
-    m_periodLeft += sampleLength();
 
-    writeVarint(m_lastSlot == NoSlot ? 0 : static_cast<uint64_t>(m_lastSlot) + 1);
+    uint32_t slot = m_lastSlot;
     m_lastSlot = NoSlot;
+
+    if (m_phase == WindowPhase) {
+        closeWindow();
+        return;
+    }
+
+    if (m_phase == GapPhase) {
+        openWindow(slot);
+        return;
+    }
+
+    m_periodLeft += sampleLength();
+    writeVarint(slot == NoSlot ? 0 : static_cast<uint64_t>(slot) + 1);
+
+    if (hasFeature(MemoryFeature)) {
+        m_memorySample.assign(1, 0);
+        m_windowsLeft = m_memoryWindows;
+        openWindow(slot);
+        return;
+    }
 
     completeSample();
     setBudget(m_periodLeft);
@@ -299,6 +455,14 @@ void Profiler::finish()
 {
     if (m_output == nullptr) {
         return;
+    }
+
+    if (m_phase == WindowPhase) {
+        takeWindow();
+    }
+
+    if (m_phase != IdlePhase) {
+        finishMemorySample();
     }
 
     if (m_sampleCount != 0) {

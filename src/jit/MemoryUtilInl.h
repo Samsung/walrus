@@ -284,6 +284,9 @@ static void emitMemory(sljit_compiler* compiler, Instruction* instr)
             context->appendTrapJump(ExecutionContext::OutOfBoundsMemAccessError,
                                     sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R0, 0, SLJIT_TMP_DEST_REG, 0));
 
+            PROFILE(emitProfileAccess(compiler, dstOffset, SLJIT_R0, 0, Memory::WriteAccess));
+            PROFILE(emitProfileAccess(compiler, srcOffset, SLJIT_R1, 0, Memory::ReadAccess));
+
             if (dstOffset == srcOffset) {
                 context->appendTrapJump(ExecutionContext::OutOfBoundsMemAccessError,
                                         sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R1, 0, SLJIT_TMP_DEST_REG, 0));

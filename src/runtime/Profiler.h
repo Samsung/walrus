@@ -27,6 +27,8 @@
 
 namespace Walrus {
 
+class Memory;
+
 struct ProfileFunctionInfo {
     uint32_t m_functionIndex;
     uint32_t m_firstSlot;
@@ -35,6 +37,11 @@ struct ProfileFunctionInfo {
 
 class Profiler {
 public:
+    enum Feature : uint32_t {
+        MemoryFeature = 1 << 0,
+        AllFeatures = MemoryFeature,
+    };
+
     static const uint32_t NoSlot = UINT32_MAX;
 
     static Profiler& instance()
@@ -51,6 +58,7 @@ public:
         }
     }
 
+    bool hasFeature(Feature feature) const { return (m_features & feature) != 0; }
     intptr_t* budgetAddress() { return &m_budget; }
     uint32_t* lastSlotAddress() { return &m_lastSlot; }
     static void tickFromJIT();
@@ -59,6 +67,8 @@ public:
                     Vector<ModuleFunction::CatchInfo, std::allocator<ModuleFunction::CatchInfo>>& catchInfo);
     void finishModule();
     void discardModule();
+    uint32_t addMemory(Memory* memory);
+    void retireMemory(Memory* memory);
     void finish();
 
 private:
@@ -70,23 +80,41 @@ private:
     int64_t sampleLength();
     void setBudget(int64_t budget);
     void completeSample();
+    void openWindow(uint32_t slot);
+    void takeWindow();
+    void finishMemorySample();
+    void closeWindow();
     void writeVarint(uint64_t value);
     void writeRecord(uint8_t tag);
 
     static Profiler* s_instance;
 
+    enum Phase : uint8_t {
+        IdlePhase,
+        WindowPhase,
+        GapPhase,
+    };
+
     intptr_t m_budget;
     intptr_t m_budgetStart;
     intptr_t m_interval;
     int64_t m_periodLeft;
+    Phase m_phase;
     uint64_t m_random;
+    uint32_t m_memoryWindows;
+    uint32_t m_windowsLeft;
     uint32_t m_lastSlot;
+    uint32_t m_pageShift;
+    uint32_t m_features;
+    uint32_t m_memoryCount;
     uint32_t m_blockCount;
     uint32_t m_sampleCount;
     size_t m_committedFunctions;
     size_t m_committedBlocks;
     std::vector<ProfileFunctionInfo> m_functions;
     std::vector<uint32_t> m_lengths;
+    std::vector<Memory*> m_memories;
+    std::vector<uint64_t> m_memorySample;
     std::vector<uint8_t> m_record;
     FILE* m_output;
 };

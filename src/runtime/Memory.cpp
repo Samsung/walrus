@@ -20,6 +20,9 @@
 #include "runtime/Trap.h"
 #include "runtime/Instance.h"
 #include "runtime/Module.h"
+#if defined(WALRUS_PROFILER)
+#include "runtime/Profiler.h"
+#endif
 
 #if defined(OS_POSIX)
 #define WALRUS_USE_MMAP
@@ -85,10 +88,16 @@ Memory::Memory(uint64_t initialSizeInByte, uint64_t maximumSizeInByte, bool isSh
         Trap::throwException("memory allocation failed");
     }
 #endif
+
+#if defined(WALRUS_PROFILER)
+    clearAccessPatterns();
+    m_profileId = Profiler::instance().addMemory(this);
+#endif
 }
 
 Memory::~Memory()
 {
+    PROFILE(Profiler::instance().retireMemory(this));
 #if defined(WALRUS_USE_MMAP)
     if (m_buffer) {
         munmap(m_buffer, m_reservedSizeInByte);
@@ -283,6 +292,7 @@ void Memory::fill(ExecutionState& state, uint64_t start, uint8_t value, uint64_t
 
 void Memory::initMemory(DataSegment* source, size_t dstStart, uint32_t srcStart, uint32_t srcSize)
 {
+    PROFILE(recordRange(dstStart, srcSize, WriteAccess));
     auto data = source->data();
     std::copy(data + srcStart, data + srcStart + srcSize,
 #if defined(WALRUS_BIG_ENDIAN)
@@ -294,6 +304,10 @@ void Memory::initMemory(DataSegment* source, size_t dstStart, uint32_t srcStart,
 
 void Memory::copyMemory(Memory* dstMemory, size_t dstStart, size_t srcStart, size_t size)
 {
+#if defined(WALRUS_PROFILER)
+    recordRange(srcStart, size, ReadAccess);
+    dstMemory->recordRange(dstStart, size, WriteAccess);
+#endif
 #if defined(WALRUS_BIG_ENDIAN)
     auto srcBegin = m_buffer + m_sizeInByte + srcStart - size;
     auto dstBegin = dstMemory->m_buffer + dstMemory->m_sizeInByte + dstStart - size;
@@ -312,12 +326,54 @@ void Memory::copyMemory(Memory* dstMemory, size_t dstStart, size_t srcStart, siz
 
 void Memory::fillMemory(size_t start, uint8_t value, size_t size)
 {
+    PROFILE(recordRange(start, size, WriteAccess));
 #if defined(WALRUS_BIG_ENDIAN)
     std::fill(m_buffer + m_sizeInByte - start - size, m_buffer + m_sizeInByte - start, value);
 #else
     std::fill(m_buffer + start, m_buffer + start + size, value);
 #endif
 }
+
+#if defined(WALRUS_PROFILER)
+static void clearAccessPattern(size_t* pattern)
+{
+    std::fill(pattern, pattern + Memory::AccessPatternSize, SIZE_MAX);
+}
+
+static void takeAccessPattern(size_t* pattern, bool isWrite, std::vector<uint64_t>& pages, uint32_t pageShift)
+{
+    for (size_t i = 0; i < Memory::AccessPatternSize; i++) {
+        if (pattern[i] != SIZE_MAX) {
+            pages.push_back((static_cast<uint64_t>(pattern[i]) >> pageShift) << 1 | (isWrite ? 1 : 0));
+            pattern[i] = SIZE_MAX;
+        }
+    }
+}
+
+void Memory::clearAccessPatterns()
+{
+    clearAccessPattern(m_readAccessPattern);
+    clearAccessPattern(m_writeAccessPattern);
+    m_readAccessIndex = 0;
+    m_writeAccessIndex = 0;
+
+    for (TargetBuffer* buffer = m_targetBuffers; buffer != nullptr; buffer = buffer->next) {
+        clearAccessPattern(buffer->readAccessPattern);
+        clearAccessPattern(buffer->writeAccessPattern);
+    }
+}
+
+void Memory::takeAccessPatterns(std::vector<uint64_t>& pages, uint32_t pageShift)
+{
+    takeAccessPattern(m_readAccessPattern, false, pages, pageShift);
+    takeAccessPattern(m_writeAccessPattern, true, pages, pageShift);
+
+    for (TargetBuffer* buffer = m_targetBuffers; buffer != nullptr; buffer = buffer->next) {
+        takeAccessPattern(buffer->readAccessPattern, false, pages, pageShift);
+        takeAccessPattern(buffer->writeAccessPattern, true, pages, pageShift);
+    }
+}
+#endif
 
 void Memory::TargetBuffer::enque(Memory* memory)
 {
@@ -328,6 +384,11 @@ void Memory::TargetBuffer::enque(Memory* memory)
     sizeInByteM3 = sizeInByte > 0 ? sizeInByte - 3 : 0;
     sizeInByteM7 = sizeInByte > 0 ? sizeInByte - 7 : 0;
     sizeInByteM15 = sizeInByte > 0 ? sizeInByte - 15 : 0;
+
+#if defined(WALRUS_PROFILER)
+    clearAccessPattern(readAccessPattern);
+    clearAccessPattern(writeAccessPattern);
+#endif
 
     memory->m_targetBuffers = this;
 }

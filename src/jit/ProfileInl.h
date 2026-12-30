@@ -38,14 +38,40 @@ constexpr sljit_sw kProfileSaveSize = (1 + SLJIT_NUMBER_OF_SCRATCH_REGISTERS) * 
 static void emitProfileBlock(sljit_compiler* compiler, Instruction* instr)
 {
     ProfileBlock* block = reinterpret_cast<ProfileBlock*>(instr->byteCode());
+    CompileContext* context = CompileContext::get(compiler);
     sljit_sw budget = reinterpret_cast<sljit_sw>(Profiler::instance().budgetAddress());
 
     sljit_emit_op2(compiler, SLJIT_SUB | SLJIT_SET_SIG_LESS_EQUAL, SLJIT_MEM0(), budget, SLJIT_MEM0(), budget, SLJIT_IMM, block->length());
 
     sljit_jump* skip = sljit_emit_jump(compiler, SLJIT_SIG_GREATER);
     sljit_emit_op1(compiler, SLJIT_MOV32, SLJIT_MEM0(), reinterpret_cast<sljit_sw>(Profiler::instance().lastSlotAddress()), SLJIT_IMM, block->slot());
-    CompileContext::get(compiler)->profileTickCalls.push_back(sljit_emit_jump(compiler, SLJIT_FAST_CALL));
+    context->profileTickCalls.push_back(sljit_emit_jump(compiler, SLJIT_FAST_CALL));
     sljit_set_label(skip, sljit_emit_label(compiler));
+
+    context->profileReadIndex = 0;
+    context->profileWriteIndex = 0;
+}
+
+static void emitProfileAccess(sljit_compiler* compiler, sljit_sw targetBufferOffset, sljit_s32 addressReg, sljit_uw address, uint32_t access)
+{
+    if (access == 0 || !Profiler::instance().hasFeature(Profiler::MemoryFeature)) {
+        return;
+    }
+
+    CompileContext* context = CompileContext::get(compiler);
+    sljit_sw field = targetBufferOffset;
+
+    if (access == Memory::WriteAccess) {
+        field += offsetof(Memory::TargetBuffer, writeAccessPattern) + (context->profileWriteIndex++ % Memory::AccessPatternSize) * sizeof(size_t);
+    } else {
+        field += offsetof(Memory::TargetBuffer, readAccessPattern) + (context->profileReadIndex++ % Memory::AccessPatternSize) * sizeof(size_t);
+    }
+
+    if (addressReg == 0) {
+        sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(kInstanceReg), field, SLJIT_IMM, static_cast<sljit_sw>(address));
+    } else {
+        sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(kInstanceReg), field, addressReg, 0);
+    }
 }
 
 static void emitProfileScratchTransfer(sljit_compiler* compiler, sljit_sw base, bool load)
