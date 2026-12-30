@@ -246,8 +246,14 @@ struct wasm_memorytype_t : wasm_externtype_t {
 
     wasm_memorytype_t(const MemoryType* type)
         : wasm_externtype_t(WASM_EXTERN_MEMORY)
-        , limits{ (uint32_t)type->initialSize() / (uint32_t)MEMORY_PAGE_SIZE, (uint32_t)type->maximumSize() / (uint32_t)MEMORY_PAGE_SIZE }
+        , limits{ toLimit(type->initialSize()), toLimit(type->maximumSize()) }
     {
+    }
+
+    // A 64-bit memory can declare more pages than wasm_limits_t holds.
+    static uint32_t toLimit(uint64_t pages)
+    {
+        return static_cast<uint32_t>(std::min<uint64_t>(pages, wasm_limits_max_default));
     }
 
     own wasm_memorytype_t* clone() const
@@ -1613,7 +1619,7 @@ wasm_memory_pages_t wasm_memory_size(const wasm_memory_t* mem)
 
 wasm_memory_pages_t wasm_memory_max_size(const wasm_memory_t* mem)
 {
-    return mem->get()->maximumSizeInPageSize();
+    return wasm_memorytype_t::toLimit(mem->get()->maximumSizeInPageSize());
 }
 
 bool wasm_memory_grow(wasm_memory_t* mem, wasm_memory_pages_t delta)

@@ -60,11 +60,53 @@ static void check_maximum(wasm_store_t* store)
     check(!new_memory(store, 2, 1), "creating more pages than the maximum");
 }
 
+static void check_limits(const wasm_externtype_t* type, uint32_t max, const char* message)
+{
+    const wasm_limits_t* limits = wasm_memorytype_limits(wasm_externtype_as_memorytype_const(type));
+    check(limits->min == 1 && limits->max == max, message);
+}
+
+static void check_import_limits(wasm_store_t* store, const char* name, uint32_t max)
+{
+    wasm_module_t* module = new_module(store, name);
+    wasm_importtype_vec_t types;
+    wasm_module_imports(module, &types);
+    check(types.size == 1, "number of imports");
+    check_limits(wasm_importtype_type(types.data[0]), max, "limits of an import");
+    wasm_importtype_vec_delete(&types);
+    wasm_module_delete(module);
+}
+
+static void check_export_limits(wasm_store_t* store)
+{
+    const uint32_t max[] = { 8, wasm_limits_max_default, wasm_limits_max_default };
+    wasm_module_t* module = new_module(store, "memory_exports");
+    wasm_exporttype_vec_t types;
+    wasm_module_exports(module, &types);
+    wasm_extern_vec_t imports = WASM_EMPTY_VEC;
+    wasm_instance_t* instance = wasm_instance_new(store, module, &imports, NULL);
+    check(instance != NULL, "instance with three memories");
+    wasm_extern_vec_t externs;
+    wasm_instance_exports(instance, &externs);
+    check(types.size == 3 && externs.size == 3, "number of exports");
+    for (size_t i = 0; i < 3; i++) {
+        check_limits(wasm_exporttype_type(types.data[i]), max[i], "limits of an export");
+        check(wasm_memory_max_size(wasm_extern_as_memory(externs.data[i])) == max[i], "maximum of an exported memory");
+    }
+    wasm_extern_vec_delete(&externs);
+    wasm_exporttype_vec_delete(&types);
+    wasm_instance_delete(instance);
+    wasm_module_delete(module);
+}
+
 int main(void)
 {
     wasm_engine_t* engine = wasm_engine_new();
     wasm_store_t* store = wasm_store_new(engine);
     check_maximum(store);
+    check_import_limits(store, "memory_import", wasm_limits_max_default);
+    check_import_limits(store, "memory_import_maximum", 65536);
+    check_export_limits(store);
     wasm_store_delete(store);
     wasm_engine_delete(engine);
     return 0;
