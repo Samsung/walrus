@@ -1,0 +1,38 @@
+;; A local written only in a try body, after a call that can throw, must
+;; still read as zero once the exception is caught.
+(module
+  (tag $e)
+  (func $throw (param i32)
+    (if (local.get 0) (then (throw $e))))
+  (func $dirty (param i32) (result i32)
+    (local i32 i32 i32)
+    (local.set 1 (i32.const 0x5a5a5a5a))
+    (local.set 2 (i32.const 0x5a5a5a5a))
+    (local.set 3 (i32.const 0x5a5a5a5a))
+    (i32.add (local.get 1) (i32.add (local.get 2) (local.get 3))))
+  (func $try (param i32) (result i32)
+    (local i32 i32 i32)
+    (try
+      (do
+        (call $throw (local.get 0))
+        (local.set 1 (i32.const 7)))
+      (catch_all))
+    (local.get 1))
+  (func $try_table (param i32) (result i32)
+    (local i32 i32 i32)
+    (block $caught
+      (try_table (catch_all $caught)
+        (call $throw (local.get 0))
+        (local.set 1 (i32.const 7))))
+    (local.get 1))
+  (func (export "try") (param i32) (result i32)
+    (drop (call $dirty (i32.const 0)))
+    (call $try (local.get 0)))
+  (func (export "try_table") (param i32) (result i32)
+    (drop (call $dirty (i32.const 0)))
+    (call $try_table (local.get 0)))
+)
+(assert_return (invoke "try" (i32.const 1)) (i32.const 0))
+(assert_return (invoke "try" (i32.const 0)) (i32.const 7))
+(assert_return (invoke "try_table" (i32.const 1)) (i32.const 0))
+(assert_return (invoke "try_table" (i32.const 0)) (i32.const 7))
