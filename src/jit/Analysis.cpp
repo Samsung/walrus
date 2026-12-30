@@ -35,8 +35,6 @@ struct DependencyGenContext {
 
     // Also uses: VariableList::kConstraints.
     static const uint8_t kOptReferenced = 1 << 0;
-    static const uint8_t kOptDependencyComputed = 1 << 1;
-    static const uint8_t kOptNeeded = 1 << 2;
 
     static const VariableRef kNoRef = ~(VariableRef)0;
 
@@ -65,57 +63,19 @@ struct DependencyGenContext {
             }
         }
 
-        size_t size() const
-        {
-            if (isSpilled()) {
-                return spilled()->size();
-            }
-            return m_inline[0] == 0 ? 0 : (m_inline[1] == 0 ? 1 : 2);
-        }
-
         template <typename Func>
         void forEach(Func func) const
         {
             if (isSpilled()) {
                 for (VariableRef ref : *spilled()) {
-                    if (!func(ref)) {
-                        return;
-                    }
+                    func(ref);
                 }
                 return;
             }
 
             for (size_t i = 0; i < 2 && m_inline[i] != 0; i++) {
-                if (!func(m_inline[i])) {
-                    return;
-                }
+                func(m_inline[i]);
             }
-        }
-
-        template <typename Func>
-        void forEachLabel(Func func) const
-        {
-            forEach([&func](VariableRef ref) -> bool {
-                if (VARIABLE_TYPE(ref) == Label) {
-                    func(reinterpret_cast<InstructionListItem*>(ref)->asLabel());
-                }
-                return true;
-            });
-        }
-
-        VariableRef single() const
-        {
-            ASSERT(size() == 1 && !isSpilled());
-            return m_inline[0];
-        }
-
-        void clear()
-        {
-            if (isSpilled()) {
-                delete spilled();
-            }
-            m_inline[0] = 0;
-            m_inline[1] = 0;
         }
 
         // Returns true when ref was not present yet.
@@ -164,25 +124,106 @@ struct DependencyGenContext {
     std::vector<uint8_t> currentOptions;
 };
 
-struct SlotData {
-    static const uint8_t kUnknown = 0;
-    static const uint8_t kConstant = 1;
-    static const uint8_t kVariable = 2;
-
-    SlotData()
-        : value(DependencyGenContext::kNoRef)
-        , rangeStart(VariableList::kRangeMax)
-        , rangeEnd(0)
-        , state(kUnknown)
-        , constraints(0)
+// Groups the needed label slots and the variables which must use the same
+// storage. Both are elements of one union-find. Variables are numbered
+// before slots, and the smallest number becomes the root, so the root is
+// the smallest variable of the group, which is also the head chosen by
+// mergeVariables().
+class SlotGroups {
+public:
+    SlotGroups(size_t variableCount, size_t dependencySize)
+        : m_variableCount(variableCount)
     {
+        ASSERT(variableCount + dependencySize < kNone);
+        m_parent.resize(variableCount + dependencySize, uint32_t(kNone));
     }
 
-    VariableRef value;
-    size_t rangeStart;
-    size_t rangeEnd;
-    uint8_t state;
-    uint8_t constraints;
+    bool hasGroup(size_t index) const { return contains(slotElement(index)); }
+
+    void createGroup(size_t index)
+    {
+        ASSERT(!hasGroup(index));
+
+        makeSet(slotElement(index));
+    }
+
+    void connectSlots(size_t first, size_t second)
+    {
+        connect(slotElement(first), slotElement(second));
+    }
+
+    void connectVariable(size_t index, VariableRef ref)
+    {
+        uint32_t variable = variableElement(ref);
+
+        if (!contains(variable)) {
+            makeSet(variable);
+        }
+
+        connect(slotElement(index), variable);
+    }
+
+    // Variables can only remain immediates when all
+    // variables of their group have the same value.
+    void mergeAllVariables(VariableList* variableList);
+
+    VariableRef value(size_t index)
+    {
+        uint32_t root = findRoot(slotElement(index));
+
+        if (!isVariable(root)) {
+            return DependencyGenContext::kNoRef;
+        }
+
+        return root;
+    }
+
+private:
+    static const uint32_t kNone = ~(uint32_t)0;
+
+    // Variables keep their own number, label slots are numbered after them.
+    uint32_t variableElement(VariableRef ref) const
+    {
+        return static_cast<uint32_t>(ref);
+    }
+
+    uint32_t slotElement(size_t index) const
+    {
+        return static_cast<uint32_t>(m_variableCount + index);
+    }
+
+    bool isVariable(uint32_t element) const { return element < m_variableCount; }
+    bool contains(uint32_t element) const { return m_parent[element] != kNone; }
+    void makeSet(uint32_t element) { m_parent[element] = element; }
+
+    uint32_t findRoot(uint32_t element)
+    {
+        while (m_parent[element] != element) {
+            m_parent[element] = m_parent[m_parent[element]];
+            element = m_parent[element];
+        }
+
+        return element;
+    }
+
+    void connect(uint32_t first, uint32_t second)
+    {
+        first = findRoot(first);
+        second = findRoot(second);
+
+        if (first == second) {
+            return;
+        }
+
+        if (first < second) {
+            m_parent[second] = first;
+        } else {
+            m_parent[first] = second;
+        }
+    }
+
+    size_t m_variableCount;
+    std::vector<uint32_t> m_parent;
 };
 
 bool DependencyGenContext::DependencyList::insert(VariableRef ref)
@@ -407,6 +448,39 @@ static VariableRef mergeVariables(VariableList* variableList, VariableRef head, 
     variableOther.u.parent = head;
     variableOther.info |= VariableList::kIsMerged;
     return head;
+}
+
+void SlotGroups::mergeAllVariables(VariableList* variableList)
+{
+    std::vector<bool> isConstant(m_variableCount, true);
+
+    for (VariableRef ref = 0; ref < m_variableCount; ref++) {
+        uint32_t variable = variableElement(ref);
+
+        if (!contains(variable)) {
+            continue;
+        }
+
+        uint32_t root = findRoot(variable);
+
+        if (!sameImmediateValue(variableList, root, ref)) {
+            isConstant[root] = false;
+        }
+    }
+
+    for (VariableRef ref = 0; ref < m_variableCount; ref++) {
+        uint32_t variable = variableElement(ref);
+
+        if (!contains(variable)) {
+            continue;
+        }
+
+        uint32_t root = findRoot(variable);
+
+        if (!isConstant[root]) {
+            mergeVariables(variableList, root, ref);
+        }
+    }
 }
 
 #define VARIABLE_GET_LABEL(v) (reinterpret_cast<InstructionListItem*>(v)->asLabel())
@@ -744,246 +818,77 @@ void JITCompiler::buildVariables(uint32_t requiredStackSize)
     // Phase 2: the indirect instruction
     // references are computed for labels.
 
-    std::vector<SlotData> slotData(dependencySize);
+    SlotGroups slotGroups(m_variableList->variables.size(), dependencySize);
     std::vector<size_t> pending;
 
-    for (InstructionListItem* item = m_first; item != nullptr; item = item->next()) {
-        if (!item->isLabel()) {
-            continue;
-        }
-
-        size_t dependencyStart = item->asLabel()->m_dependencyStart;
-        size_t end = dependencyStart + requiredStackSize;
-
-        for (size_t i = dependencyStart; i < end; ++i) {
-            if (dependencyCtx.options[i] & DependencyGenContext::kOptReferenced) {
-                dependencyCtx.options[i] |= DependencyGenContext::kOptNeeded;
-                pending.push_back(i);
-            }
+    for (size_t i = 0; i < dependencySize; i++) {
+        if (dependencyCtx.options[i] & DependencyGenContext::kOptReferenced) {
+            slotGroups.createGroup(i);
+            pending.push_back(i);
         }
     }
-
-    std::vector<size_t> needed;
 
     while (!pending.empty()) {
         size_t index = pending.back();
         size_t slot = index % requiredStackSize;
 
         pending.pop_back();
-        needed.push_back(index);
 
-        dependencyCtx.dependencies[index].forEachLabel([&](Label* label) {
-            size_t source = label->m_dependencyStart + slot;
+        dependencyCtx.dependencies[index].forEach([&](VariableRef ref) {
+            if (VARIABLE_TYPE(ref) != DependencyGenContext::Label) {
+                slotGroups.connectVariable(index, VARIABLE_GET_REF(ref));
+                return;
+            }
 
-            if (!(dependencyCtx.options[source] & DependencyGenContext::kOptNeeded)) {
-                dependencyCtx.options[source] |= DependencyGenContext::kOptNeeded;
+            size_t source = VARIABLE_GET_LABEL(ref)->m_dependencyStart + slot;
+
+            if (!slotGroups.hasGroup(source)) {
+                slotGroups.createGroup(source);
                 pending.push_back(source);
             }
+
+            slotGroups.connectSlots(index, source);
         });
     }
 
-    std::sort(needed.begin(), needed.end());
+    slotGroups.mergeAllVariables(m_variableList);
 
-    bool changed;
-
-    do {
-        changed = false;
-
-        for (auto index : needed) {
-            SlotData& data = slotData[index];
-
-            if (data.state == SlotData::kVariable) {
-                continue;
-            }
-
-            size_t slot = index % requiredStackSize;
-            uint8_t state = SlotData::kUnknown;
-            VariableRef value = DependencyGenContext::kNoRef;
-
-            dependencyCtx.dependencies[index].forEach([&](VariableRef ref) -> bool {
-                VariableRef candidate;
-
-                if (VARIABLE_TYPE(ref) == DependencyGenContext::Label) {
-                    SlotData& source = slotData[VARIABLE_GET_LABEL(ref)->m_dependencyStart + slot];
-
-                    if (source.state == SlotData::kUnknown) {
-                        return true;
-                    }
-
-                    if (source.state == SlotData::kVariable) {
-                        state = SlotData::kVariable;
-                        return false;
-                    }
-
-                    candidate = source.value;
-                } else {
-                    candidate = VARIABLE_GET_REF(ref);
-
-                    if (!(m_variableList->variables[candidate].info & VariableList::kIsImmediate)) {
-                        state = SlotData::kVariable;
-                        return false;
-                    }
-                }
-
-                if (state == SlotData::kUnknown) {
-                    state = SlotData::kConstant;
-                    value = candidate;
-                } else if (!sameImmediateValue(m_variableList, value, candidate)) {
-                    state = SlotData::kVariable;
-                    return false;
-                }
-                return true;
-            });
-
-            if (state != data.state) {
-                data.state = state;
-                data.value = state == SlotData::kConstant ? value : DependencyGenContext::kNoRef;
-                changed = true;
-            }
+    // Variables must be available at all labels where their value is needed.
+    for (InstructionListItem* item = m_first; item != nullptr; item = item->next()) {
+        if (!item->isLabel()) {
+            continue;
         }
 
-        for (auto index : needed) {
-            if (slotData[index].state != SlotData::kVariable) {
+        size_t dependencyStart = item->asLabel()->m_dependencyStart;
+        size_t rangeEnd = dependencyCtx.maxDistance[dependencyStart / requiredStackSize];
+
+        for (size_t i = dependencyStart; i < dependencyStart + requiredStackSize; i++) {
+            if (!slotGroups.hasGroup(i)) {
                 continue;
             }
 
-            size_t slot = index % requiredStackSize;
+            VariableRef ref = slotGroups.value(i);
 
-            dependencyCtx.dependencies[index].forEachLabel([&](Label* label) {
-                SlotData& source = slotData[label->m_dependencyStart + slot];
-
-                if (source.state != SlotData::kVariable) {
-                    source.state = SlotData::kVariable;
-                    source.value = DependencyGenContext::kNoRef;
-                    changed = true;
-                }
-            });
-        }
-    } while (changed);
-
-    do {
-        changed = false;
-
-        for (auto index : needed) {
-            SlotData& data = slotData[index];
-
-            if (data.state == SlotData::kUnknown) {
+            if (ref == DependencyGenContext::kNoRef) {
                 continue;
             }
 
-            size_t slot = index % requiredStackSize;
-            VariableRef head = data.value;
-            size_t rangeStart = data.rangeStart;
-            size_t rangeEnd = data.rangeEnd;
-            uint8_t constraints = data.constraints;
-
-            if (head != DependencyGenContext::kNoRef) {
-                head = m_variableList->getMergeHead(head);
-            }
-
-            dependencyCtx.dependencies[index].forEach([&](VariableRef ref) -> bool {
-                VariableRef candidate;
-
-                if (VARIABLE_TYPE(ref) == DependencyGenContext::Label) {
-                    Label* label = VARIABLE_GET_LABEL(ref);
-                    size_t sourceIndex = label->m_dependencyStart + slot;
-                    SlotData& source = slotData[sourceIndex];
-                    size_t sourceEnd = dependencyCtx.maxDistance[label->m_dependencyStart / requiredStackSize];
-
-                    if (rangeStart > label->id()) {
-                        rangeStart = label->id();
-                    }
-
-                    if (rangeEnd < sourceEnd) {
-                        rangeEnd = sourceEnd;
-                    }
-
-                    constraints |= dependencyCtx.options[sourceIndex] & VariableList::kConstraints;
-
-                    if (rangeStart > source.rangeStart) {
-                        rangeStart = source.rangeStart;
-                    }
-
-                    if (rangeEnd < source.rangeEnd) {
-                        rangeEnd = source.rangeEnd;
-                    }
-
-                    constraints |= source.constraints;
-                    candidate = source.value;
-
-                    if (candidate == DependencyGenContext::kNoRef) {
-                        return true;
-                    }
-                } else {
-                    candidate = VARIABLE_GET_REF(ref);
-                }
-
-                if (data.state == SlotData::kVariable) {
-                    head = (head == DependencyGenContext::kNoRef)
-                        ? m_variableList->getMergeHead(candidate)
-                        : mergeVariables(m_variableList, head, candidate);
-                }
-                return true;
-            });
-
-            if (head == DependencyGenContext::kNoRef) {
-                continue;
-            }
-
-            if (data.value != head || data.rangeStart != rangeStart
-                || data.rangeEnd != rangeEnd || data.constraints != constraints) {
-                changed = true;
-            }
-
-            data.value = head;
-            data.rangeStart = rangeStart;
-            data.rangeEnd = rangeEnd;
-            data.constraints = constraints;
-
-            size_t ownEnd = dependencyCtx.maxDistance[index / requiredStackSize];
-
-            if (rangeEnd < ownEnd) {
-                rangeEnd = ownEnd;
-            }
-
-            VariableList::Variable& variable = m_variableList->variables[head];
+            VariableList::Variable& variable = m_variableList->variables[ref];
 
             if (variable.info & VariableList::kIsImmediate) {
-                if (data.state == SlotData::kConstant) {
-                    continue;
-                }
-                variable.info -= VariableList::kIsImmediate;
-                variable.u.rangeStart = variable.rangeEnd;
+                continue;
             }
 
-            // A constant source can be merged into a variable at another label.
-            // Its uses still need the full live range and callback constraints.
-            variable.info |= (constraints | dependencyCtx.options[index]) & VariableList::kConstraints;
+            variable.info |= dependencyCtx.options[i] & VariableList::kConstraints;
 
-            if (variable.u.rangeStart > rangeStart) {
-                variable.u.rangeStart = rangeStart;
+            if (variable.u.rangeStart > item->id()) {
+                variable.u.rangeStart = item->id();
             }
 
             if (variable.rangeEnd < rangeEnd) {
                 variable.rangeEnd = rangeEnd;
             }
         }
-    } while (changed);
-
-    for (auto index : needed) {
-        if (!(dependencyCtx.options[index] & DependencyGenContext::kOptReferenced)) {
-            continue;
-        }
-
-        SlotData& data = slotData[index];
-
-        ASSERT(data.value != DependencyGenContext::kNoRef);
-
-        DependencyGenContext::DependencyList& dependencies = dependencyCtx.dependencies[index];
-
-        dependencies.clear();
-        dependencies.insert(VARIABLE_SET(data.value, DependencyGenContext::Variable));
-        dependencyCtx.options[index] |= DependencyGenContext::kOptDependencyComputed;
     }
 
     // Cleanup
@@ -1003,16 +908,10 @@ void JITCompiler::buildVariables(uint32_t requiredStackSize)
             VariableRef ref = *param;
 
             if (VARIABLE_TYPE(ref) == DependencyGenContext::Label) {
-                size_t offset = lastDependencyStart + VARIABLE_GET_REF(ref);
-                DependencyGenContext::DependencyList& list = dependencyCtx.dependencies[offset];
+                ref = slotGroups.value(lastDependencyStart + VARIABLE_GET_REF(ref));
 
-                ASSERT(dependencyCtx.options[offset] & DependencyGenContext::kOptDependencyComputed);
+                ASSERT(ref != DependencyGenContext::kNoRef);
 
-                ref = list.single();
-
-                ASSERT(VARIABLE_TYPE(ref) == DependencyGenContext::Variable);
-
-                ref = m_variableList->getMergeHead(VARIABLE_GET_REF(ref));
                 VariableList::Variable& variable = m_variableList->variables[ref];
 
                 if (!(variable.info & VariableList::kIsImmediate)) {
