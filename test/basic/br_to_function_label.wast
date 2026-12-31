@@ -1,0 +1,23 @@
+;; A branch to the function label must not pop values that wait in outer
+;; blocks, because the code after the inner block still uses them.
+(module
+  (tag $e (param i32))
+  (func $throw (param i32)
+    (if (local.get 0) (then (throw $e (i32.const 5)))))
+  (func (export "br") (param i32 i32) (result i32)
+    (block (result i32)
+      (local.get 1)
+      (if (local.get 0) (then (br 2 (i32.const 5))))
+      (local.set 1 (i32.const 20)))
+    (i32.add (local.get 1)))
+  (func (export "try_table") (param i32 i32) (result i32)
+    (block (result i32)
+      (local.get 1)
+      (try_table (catch $e 1) (call $throw (local.get 0)))
+      (local.set 1 (i32.const 20)))
+    (i32.add (local.get 1)))
+)
+(assert_return (invoke "br" (i32.const 1) (i32.const 6)) (i32.const 5))
+(assert_return (invoke "br" (i32.const 0) (i32.const 6)) (i32.const 26))
+(assert_return (invoke "try_table" (i32.const 1) (i32.const 6)) (i32.const 5))
+(assert_return (invoke "try_table" (i32.const 0) (i32.const 6)) (i32.const 26))
