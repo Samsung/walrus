@@ -67,7 +67,7 @@ public:
         size_t sizeInByteM15;
     };
 
-    static Memory* createMemory(Store* store, uint64_t initialSizeInByte, uint64_t maximumSizeInByte,
+    static Memory* createMemory(Store* store, uint64_t initialSizeInPageSize, uint64_t maximumSizeInPageSize,
                                 bool isShared, bool is64);
 
     ~Memory();
@@ -89,12 +89,12 @@ public:
 
     uint64_t maximumSizeInByte() const
     {
-        return m_maximumSizeInByte;
+        return pagesToBytes(m_maximumSizeInPageSize);
     }
 
     uint64_t maximumSizeInPageSize() const
     {
-        return m_maximumSizeInByte / s_memoryPageSize;
+        return m_maximumSizeInPageSize;
     }
 
     bool isShared() const
@@ -438,7 +438,10 @@ public:
     void fillMemory(size_t start, uint8_t value, size_t size);
 
 private:
-    Memory(uint64_t initialSizeInByte, uint64_t maximumSizeInByte, bool isShared, bool is64);
+    Memory(uint64_t initialSizeInPageSize, uint64_t maximumSizeInPageSize, bool isShared, bool is64);
+
+    // The maximum size, or less if the memory or the process runs out of addresses first.
+    uint64_t sizeLimitInByte() const;
 
     void throwRangeException(ExecutionState& state, uint32_t offset, uint32_t addend, uint32_t size) const;
 
@@ -487,7 +490,7 @@ private:
 
     uint64_t m_sizeInByte;
     uint64_t m_reservedSizeInByte;
-    uint64_t m_maximumSizeInByte;
+    uint64_t m_maximumSizeInPageSize;
     uint8_t* m_buffer;
     TargetBuffer* m_targetBuffers;
     bool m_isShared;

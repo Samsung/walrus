@@ -198,6 +198,10 @@ IF (WALRUS_BUILD_API_TESTS)
     TARGET_LINK_LIBRARIES (wasm-c-api-foreign-references walrus-api-test-wat ${WALRUS_TARGET})
     ADD_TEST (NAME wasm-c-api-foreign-references COMMAND wasm-c-api-foreign-references)
 
+    ADD_EXECUTABLE (wasm-c-api-memories ${WALRUS_ROOT}/test/api/memories.c)
+    TARGET_LINK_LIBRARIES (wasm-c-api-memories walrus-api-test-wat ${WALRUS_TARGET})
+    ADD_TEST (NAME wasm-c-api-memories COMMAND wasm-c-api-memories)
+
     ADD_EXECUTABLE (wasm-c-api-trap-messages ${WALRUS_ROOT}/test/api/trap_messages.c)
     TARGET_LINK_LIBRARIES (wasm-c-api-trap-messages ${WALRUS_TARGET})
     ADD_TEST (NAME wasm-c-api-trap-messages COMMAND wasm-c-api-trap-messages)

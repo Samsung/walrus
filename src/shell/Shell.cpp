@@ -280,7 +280,7 @@ static Trap::TrapResult executeModule(Store* store, Module* module,
             } else if (import->fieldName() == "table64") {
                 importValues.push_back(Table::createTable(store, Value::Type::NullFuncRef, 10, 20, true));
             } else if (import->fieldName() == "memory") {
-                importValues.push_back(Memory::createMemory(store, 1 * Memory::s_memoryPageSize, 2 * Memory::s_memoryPageSize, false, false));
+                importValues.push_back(Memory::createMemory(store, 1, 2, false, false));
             } else {
                 // import wrong value for test
                 auto ft = store->getDefinedFunctionType(Store::INVALID);

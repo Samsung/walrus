@@ -30,28 +30,28 @@ namespace Walrus {
 
 DEFINE_GLOBAL_TYPE_INFO(memoryTypeInfo, MemoryKind);
 
-Memory* Memory::createMemory(Store* store, uint64_t initialSizeInByte, uint64_t maximumSizeInByte, bool isShared, bool is64)
+Memory* Memory::createMemory(Store* store, uint64_t initialSizeInPageSize, uint64_t maximumSizeInPageSize, bool isShared, bool is64)
 {
-    Memory* mem = new Memory(initialSizeInByte, maximumSizeInByte, isShared, is64);
+    Memory* mem = new Memory(initialSizeInPageSize, maximumSizeInPageSize, isShared, is64);
     store->appendExtern(mem);
     return mem;
 }
 
-Memory::Memory(uint64_t initialSizeInByte, uint64_t maximumSizeInByte, bool isShared, bool is64)
+Memory::Memory(uint64_t initialSizeInPageSize, uint64_t maximumSizeInPageSize, bool isShared, bool is64)
     : Extern(GET_GLOBAL_TYPE_INFO(memoryTypeInfo))
-    , m_sizeInByte(initialSizeInByte)
+    , m_sizeInByte(pagesToBytes(initialSizeInPageSize))
     , m_reservedSizeInByte(0)
-    , m_maximumSizeInByte(maximumSizeInByte)
+    , m_maximumSizeInPageSize(maximumSizeInPageSize)
     , m_buffer(nullptr)
     , m_targetBuffers(nullptr)
     , m_isShared(isShared)
     , m_is64(is64)
 {
-    if (UNLIKELY(initialSizeInByte > std::numeric_limits<size_t>::max())) {
+    if (UNLIKELY(m_sizeInByte > sizeLimitInByte())) {
         Trap::throwException("memory allocation failed");
     }
 #if defined(WALRUS_USE_MMAP)
-    if (m_maximumSizeInByte) {
+    if (m_maximumSizeInPageSize) {
 #ifndef WALRUS_32_MEMORY_INITIAL_MMAP_RESERVED_ADDRESS_SIZE
 #define WALRUS_32_MEMORY_INITIAL_MMAP_RESERVED_ADDRESS_SIZE (1024 * 1024 * 64)
 #endif
@@ -64,12 +64,12 @@ Memory::Memory(uint64_t initialSizeInByte, uint64_t maximumSizeInByte, bool isSh
 #else
             WALRUS_64_MEMORY_INITIAL_MMAP_RESERVED_ADDRESS_SIZE;
 #endif
-        m_reservedSizeInByte = std::min(std::max(initialReservedSize, initialSizeInByte), m_maximumSizeInByte);
+        m_reservedSizeInByte = std::min(std::max(initialReservedSize, m_sizeInByte), maximumSizeInByte());
         m_buffer = reinterpret_cast<uint8_t*>(mmap(NULL, m_reservedSizeInByte, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         if (UNLIKELY(m_buffer == MAP_FAILED)) {
             Trap::throwException("memory allocation failed");
         }
-        if (UNLIKELY(mprotect(m_buffer, initialSizeInByte, (PROT_READ | PROT_WRITE)) != 0)) {
+        if (UNLIKELY(mprotect(m_buffer, m_sizeInByte, (PROT_READ | PROT_WRITE)) != 0)) {
             munmap(m_buffer, m_reservedSizeInByte);
             m_buffer = nullptr;
             Trap::throwException("memory allocation failed");
@@ -79,8 +79,8 @@ Memory::Memory(uint64_t initialSizeInByte, uint64_t maximumSizeInByte, bool isSh
         m_buffer = nullptr;
     }
 #else
-    m_buffer = reinterpret_cast<uint8_t*>(calloc(1, initialSizeInByte));
-    m_reservedSizeInByte = initialSizeInByte;
+    m_buffer = reinterpret_cast<uint8_t*>(calloc(1, m_sizeInByte));
+    m_reservedSizeInByte = m_sizeInByte;
     if (UNLIKELY(m_buffer == nullptr)) {
         Trap::throwException("memory allocation failed");
     }
@@ -99,9 +99,16 @@ Memory::~Memory()
 #endif
 }
 
+uint64_t Memory::sizeLimitInByte() const
+{
+    constexpr uint64_t limit64 = std::numeric_limits<size_t>::max();
+    constexpr uint64_t limit32 = limit64 > s_maxMemory32 ? static_cast<uint64_t>(s_maxMemory32) + 1 : limit64;
+    return std::min(maximumSizeInByte(), m_is64 ? limit64 : limit32);
+}
+
 bool Memory::grow(uint64_t growSizeInByte)
 {
-    const uint64_t maximumSizeInByte = std::min<uint64_t>(m_maximumSizeInByte, std::numeric_limits<size_t>::max());
+    const uint64_t maximumSizeInByte = sizeLimitInByte();
     uint64_t newSizeInByte = growSizeInByte + m_sizeInByte;
     if (newSizeInByte > m_sizeInByte && newSizeInByte <= maximumSizeInByte) {
 #if defined(WALRUS_USE_MMAP)

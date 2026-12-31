@@ -289,8 +289,8 @@ public:
     }
     Result OnImportMemory(Index import_index, nonstd::string_view module_name, nonstd::string_view field_name, Index memory_index, const Limits *page_limits, uint32_t page_size) override {
         CHECK_RESULT(m_validator.OnMemory(GetLocation(), *page_limits, page_size));
-        m_externalDelegate->OnImportMemory(import_index, std::string(module_name), std::string(field_name), memory_index, page_limits->initial,
-            page_limits->has_max ? page_limits->max : page_size - 1, page_limits->is_shared, page_limits->is_64);
+        uint64_t max = page_limits->has_max ? page_limits->max : (page_limits->is_64 ? std::numeric_limits<uint64_t>::max() : std::numeric_limits<uint32_t>::max());
+        m_externalDelegate->OnImportMemory(import_index, std::string(module_name), std::string(field_name), memory_index, page_limits->initial, max, page_limits->is_shared, page_limits->is_64);
         return Result::Ok;
     }
     Result OnImportGlobal(Index import_index, nonstd::string_view module_name, nonstd::string_view field_name, Index global_index, Type type, bool mutable_) override {
@@ -375,8 +375,8 @@ public:
     }
     Result OnMemory(Index index, const Limits *limits, uint32_t page_size) override {
         CHECK_RESULT(m_validator.OnMemory(GetLocation(), *limits, page_size));
-        m_externalDelegate->OnMemory(index, limits->initial, limits->has_max ? limits->max : page_size - 1,
-                                     limits->is_shared, limits->is_64);
+        uint64_t max = limits->has_max ? limits->max : (limits->is_64 ? std::numeric_limits<uint64_t>::max() : std::numeric_limits<uint32_t>::max());
+        m_externalDelegate->OnMemory(index, limits->initial, max, limits->is_shared, limits->is_64);
         return Result::Ok;
     }
     Result EndMemorySection() override {
