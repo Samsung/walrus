@@ -2080,15 +2080,6 @@ public:
                 dropValueSize += m_vmStack[i].stackAllocatedSize();
             }
             ASSERT(dropValueSize >= parameterSize);
-        } else if (m_blockInfo.size()) {
-            const auto& block = m_blockInfo.front();
-            size_t base = block.m_vmStack.size();
-            if (block.returnValueIsIndex()) {
-                base -= getFunctionType(block.m_returnValueIndex)->param().size();
-            }
-            for (size_t i = base; i < m_vmStack.size(); ++i) {
-                dropValueSize += m_vmStack[i].stackAllocatedSize();
-            }
         }
 
         return std::make_pair(dropValueSize, parameterSize);
@@ -2182,7 +2173,7 @@ public:
         }
     }
 
-    void generateFunctionReturnCode(bool shouldClearVMStack = false)
+    void generateFunctionReturnCode()
     {
 #if !defined(NDEBUG)
         for (size_t i = 0; i < m_currentFunctionType->result().size(); i++) {
@@ -2190,17 +2181,10 @@ public:
         }
 #endif
         generateEndCode();
-        if (shouldClearVMStack) {
-            auto dropSize = dropStackValuesBeforeBrIfNeeds(m_blockInfo.size()).first;
-            while (dropSize) {
-                dropSize -= popVMStackInfo().stackAllocatedSize();
-            }
-        } else {
-            for (size_t i = 0; i < m_currentFunctionType->result().size(); i++) {
-                popVMStack();
-            }
-            stopToGenerateByteCodeWhileBlockEnd();
+        for (size_t i = 0; i < m_currentFunctionType->result().size(); i++) {
+            popVMStack();
         }
+        stopToGenerateByteCodeWhileBlockEnd();
 
         if (!m_blockInfo.size()) {
             // stop to generate bytecode from here!
@@ -2214,8 +2198,7 @@ public:
         m_preprocessData.seenBranch(depth + 1);
         if (m_blockInfo.size() == depth) {
             // this case acts like return
-            generateFunctionReturnCode(true);
-            stopToGenerateByteCodeWhileBlockEnd();
+            generateFunctionReturnCode();
             return;
         }
         auto& blockInfo = findBlockInfoInBr(depth);
