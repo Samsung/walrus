@@ -2470,6 +2470,8 @@ public:
     {
         BlockInfo b(BlockInfo::TryCatch, sigType, *this);
         m_blockInfo.push_back(b);
+        // An exception can skip the rest of the body.
+        m_preprocessData.seenBranch();
         m_currentFunction->m_hasTryCatch = true;
     }
 
@@ -2529,6 +2531,8 @@ public:
     {
         BlockInfo b(BlockInfo::TryTable, sigType, *this);
         m_blockInfo.push_back(b);
+        // An exception can skip the rest of the body.
+        m_preprocessData.seenBranch();
         m_currentFunction->m_hasTryCatch = true;
         m_tryTableCatchVector.push_back(catches);
     }
